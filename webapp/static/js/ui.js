@@ -1,4 +1,4 @@
-import { deriveCouponOverallStatus } from "./math_engine.js?v=6";
+import { deriveCouponOverallStatus } from "./math_engine.js?v=7";
 
 export function esc(str) {
   return String(str ?? "")
@@ -121,6 +121,20 @@ export function renderComparisonTable(matches, safetyMargin, expandedIds, custom
           ? `<span class="sec-src-badge">2. Öncelikli Kaynak</span>`
           : "";
 
+      const ni = m.news_impact || {};
+      const injParts = [];
+      if (ni.home_neg_count > 0) injParts.push(`Ev ${ni.home_neg_count}`);
+      if (ni.away_neg_count > 0) injParts.push(`Dep ${ni.away_neg_count}`);
+      const injuryBadge = injParts.length
+        ? `<span class="injury-pill">⚠ Eksik: ${injParts.join(" / ")}</span>`
+        : "";
+      const hPct = ni.home_lambda_mult ? Math.round((ni.home_lambda_mult - 1) * 100) : 0;
+      const aPct = ni.away_lambda_mult ? Math.round((ni.away_lambda_mult - 1) * 100) : 0;
+      const impactNote =
+        hPct !== 0 || aPct !== 0
+          ? ` (xG etkisi: Ev ${hPct > 0 ? "+" : ""}${hPct}%, Dep ${aPct > 0 ? "+" : ""}${aPct}%)`
+          : "";
+
       const newsHtml =
         Array.isArray(m.news_48h) && m.news_48h.length
           ? m.news_48h
@@ -180,6 +194,7 @@ export function renderComparisonTable(matches, safetyMargin, expandedIds, custom
                 <span>${esc(m.time)}</span>
                 ${sourceBadge}
                 ${secBadge}
+                ${injuryBadge}
               </div>
               <div class="cmp-teams">${esc(m.home_team)} — ${esc(m.away_team)}</div>
               <div class="cmp-sub">
@@ -258,6 +273,11 @@ export function renderComparisonTable(matches, safetyMargin, expandedIds, custom
             <div class="detail-block">
               <div class="detail-label">Analiz Gerekçesi (${esc(m.analysis_source || "")})</div>
               <div class="detail-text">${esc(m.reasoning)}</div>
+            </div>
+
+            <div class="detail-block">
+              <div class="detail-label">Sakat / Cezalı Analizi (Son 48 Saat)</div>
+              <div class="detail-text">${esc(m.injuries_summary || "Bulamadım")}${esc(impactNote)}</div>
             </div>
 
             <div class="detail-block">

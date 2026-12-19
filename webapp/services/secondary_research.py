@@ -338,11 +338,12 @@ def _parse_h2h_from_summary(
     }
 
 
-def _parse_summary_news_48h(summary: dict[str, Any]) -> list[dict[str, str]]:
+def _parse_summary_news_48h(summary: dict[str, Any], home_team: str, away_team: str) -> list[dict[str, str]]:
     news_obj = summary.get("news")
     articles = news_obj.get("articles") if isinstance(news_obj, dict) else (news_obj if isinstance(news_obj, list) else [])
     if not articles:
         return []
+    toks = _team_tokens(home_team) + _team_tokens(away_team)
     now_utc = datetime.now(timezone.utc)
     cutoff = now_utc - timedelta(hours=48)
     out: list[dict[str, str]] = []
@@ -359,11 +360,16 @@ def _parse_summary_news_48h(summary: dict[str, Any]) -> list[dict[str, str]]:
         if pub_dt < cutoff or pub_dt > now_utc + timedelta(hours=2):
             continue
         headline = str(art.get("headline") or "").strip()
+        desc = str(art.get("description") or "").strip()
         if not headline:
+            continue
+        hay = f"{headline} {desc}".lower()
+        if toks and not any(t in hay for t in toks):
             continue
         out.append(
             {
                 "title": headline,
+                "description": desc,
                 "source": "ESPN Maç Özeti",
                 "date": pub_dt.astimezone(TR_TZ).strftime("%d.%m.%Y %H:%M"),
                 "url": "",
@@ -373,6 +379,148 @@ def _parse_summary_news_48h(summary: dict[str, Any]) -> list[dict[str, str]]:
         if len(out) >= 3:
             break
     return out
+
+
+NEG_KEYWORDS = (
+    "sakat", "sakatlandı", "sakatlık", "cezalı", "kırmızı kart", "kadro dışı",
+    "forma giyemeyecek", "oynamayacak", "oynayamayacak", "ameliyat", "eksik",
+    "şüpheli", "rotasyon", "injured", "injury", "injuries", "ruled out",
+    "suspended", "suspension", "red card", "sidelined", "doubtful",
+    "hamstring", "knee", "ankle", "absent", "miss",
+)
+POS_KEYWORDS = (
+    "tam kadro", "iyileşti", "döndü", "hazır", "returns", "back in training",
+    "fit to play", "full strength", "boost",
+)
+
+
+async def _fetch_team_injury_rss(
+    session: aiohttp.ClientSession,
+    team_name: str,
+    team_tag: str,
+    lang: str = "tr",
+) -> list[dict[str, str]]:
+    if lang == "tr":
+        query = f'"{team_name}" (sakat OR cezalı OR "kadro dışı" OR "ilk 11" OR eksik)'
+        url = (
+            "https://news.google.com/rss/search?"
+            f"q={urllib.parse.quote(query)}&hl=tr&gl=TR&ceid=TR:tr"
+        )
+        default_src = "Google Haberler TR"
+        pri_label = "2. Öncelikli Kaynak: Google Haberler TR"
+    else:
+        query = f'"{team_name}" (injured OR injury OR suspended OR "ruled out" OR lineup OR doubt)'
+        url = (
+            "https://news.google.com/rss/search?"
+            f"q={urllib.parse.quote(query)}&hl=en&gl=US&ceid=US:en"
+        )
+        default_src = "Google News EN"
+        pri_label = "2. Öncelikli Kaynak: Google News EN"
+
+    try:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+            if resp.status != 200:
+                return []
+            xml_text = await resp.text()
+    except Exception:
+        return []
+
+    items = _parse_rss_items(xml_text, default_src)
+    tokens = _team_tokens(team_name)
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for it in items:
+        hay = f"{it['title']} {it.get('description', '')}".lower()
+        if tokens and not any(t in hay for t in tokens):
+            continue
+        clean_title = it["title"].split(" - ")[0].strip() if " - " in it["title"] else it["title"]
+        if clean_title in seen:
+            continue
+        seen.add(clean_title)
+        out.append(
+            {
+                "title": clean_title,
+                "description": it.get("description", ""),
+                "source": it["source"],
+                "date": it["date"],
+                "url": it["url"],
+                "priority_source": pri_label,
+                "team_tag": team_tag,
+            }
+        )
+        if len(out) >= 2:
+            break
+    return out
+
+
+def _analyze_news_signals(
+    news_items: list[dict[str, Any]], home_team: str, away_team: str
+) -> dict[str, Any]:
+    h_toks = _team_tokens(home_team)
+    a_toks = _team_tokens(away_team)
+    home_neg = 0
+    away_neg = 0
+    home_pos = 0
+    away_pos = 0
+    home_alerts: list[str] = []
+    away_alerts: list[str] = []
+
+    for art in news_items or []:
+        text = f"{art.get('title', '')} {art.get('description', '')}".lower()
+        neg_hits = [kw for kw in NEG_KEYWORDS if kw in text]
+        pos_hits = [kw for kw in POS_KEYWORDS if kw in text]
+        if not neg_hits and not pos_hits:
+            continue
+
+        tag = art.get("team_tag")
+        is_home = tag == "home" or (not tag and any(t in text for t in h_toks))
+        is_away = tag == "away" or (not tag and any(t in text for t in a_toks))
+        if not is_home and not is_away:
+            continue
+
+        if is_home:
+            if neg_hits:
+                home_neg += 1
+                for kw in neg_hits[:2]:
+                    if kw not in home_alerts:
+                        home_alerts.append(kw)
+            elif pos_hits:
+                home_pos += 1
+        if is_away:
+            if neg_hits:
+                away_neg += 1
+                for kw in neg_hits[:2]:
+                    if kw not in away_alerts:
+                        away_alerts.append(kw)
+            elif pos_hits:
+                away_pos += 1
+
+    home_mult = round(max(0.915, min(1.03, 1.0 - 0.03 * home_neg + 0.015 * home_pos)), 3)
+    away_mult = round(max(0.915, min(1.03, 1.0 - 0.03 * away_neg + 0.015 * away_pos)), 3)
+
+    summary_parts: list[str] = []
+    if home_neg:
+        kw_txt = f" ({', '.join(home_alerts[:3])})" if home_alerts else ""
+        summary_parts.append(f"Ev: {home_neg} eksik/sakatlık haberi{kw_txt}")
+    elif home_pos:
+        summary_parts.append(f"Ev: {home_pos} olumlu kadro haberi")
+    if away_neg:
+        kw_txt = f" ({', '.join(away_alerts[:3])})" if away_alerts else ""
+        summary_parts.append(f"Dep: {away_neg} eksik/sakatlık haberi{kw_txt}")
+    elif away_pos:
+        summary_parts.append(f"Dep: {away_pos} olumlu kadro haberi")
+
+    return {
+        "home_neg_count": home_neg,
+        "away_neg_count": away_neg,
+        "home_pos_count": home_pos,
+        "away_pos_count": away_pos,
+        "home_lambda_mult": home_mult,
+        "away_lambda_mult": away_mult,
+        "home_alerts": home_alerts[:4],
+        "away_alerts": away_alerts[:4],
+        "summary": " • ".join(summary_parts) if summary_parts else "Bulamadım",
+    }
 
 
 async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
@@ -407,7 +555,7 @@ async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
                         fx["h2h"] = h2h
                         used.append(f"2. Öncelikli Kaynak: ESPN H2H ({h2h['matches_count']} geçmiş maç)")
 
-                    sum_news = _parse_summary_news_48h(summary)
+                    sum_news = _parse_summary_news_48h(summary, fx["home_team"], fx["away_team"])
                     if sum_news:
                         existing_titles = {n["title"] for n in (fx.get("news_48h") or [])}
                         added = 0
@@ -493,20 +641,38 @@ async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
                         if got_any:
                             used.append("2. Öncelikli Kaynak: ESPN Core Odds (Açılış oranları)")
 
-                # 3. 48h News & Injuries (Google Haberler TR -> Google News EN -> BBC Sport RSS)
-                if not fx.get("news_48h"):
+                # 3. Team-specific 48h injury/suspension/lineup RSS for BOTH teams
+                news_lang = "tr" if fx.get("league_code") == "tur.1" else "en"
+                existing_news = list(fx.get("news_48h") or [])
+                existing_titles = {n.get("title", "") for n in existing_news}
+
+                h_team_news, a_team_news = await asyncio.gather(
+                    _fetch_team_injury_rss(session, fx["home_team"], "home", lang=news_lang),
+                    _fetch_team_injury_rss(session, fx["away_team"], "away", lang=news_lang),
+                )
+                added_team_news = 0
+                team_news_fresh: list[dict[str, str]] = []
+                for item in h_team_news + a_team_news:
+                    if item["title"] not in existing_titles:
+                        team_news_fresh.append(item)
+                        existing_titles.add(item["title"])
+                        added_team_news += 1
+                if team_news_fresh:
+                    existing_news = team_news_fresh + existing_news
+                if added_team_news:
+                    lbl = "Google Haberler TR" if news_lang == "tr" else "Google News EN"
+                    used.append(f"2. Öncelikli Kaynak: {lbl} takım taraması ({added_team_news} haber)")
+
+                if not existing_news:
                     g_tr = await _fetch_google_news_rss(session, fx["home_team"], fx["away_team"], lang="tr")
+                    for item in g_tr:
+                        if item["title"] not in existing_titles:
+                            existing_news.append(item)
+                            existing_titles.add(item["title"])
                     if g_tr:
-                        fx.setdefault("news_48h", []).extend(g_tr)
                         used.append(f"2. Öncelikli Kaynak: Google Haberler TR ({len(g_tr)} haber)")
 
-                if not fx.get("news_48h") and fx.get("league_code") != "tur.1":
-                    g_en = await _fetch_google_news_rss(session, fx["home_team"], fx["away_team"], lang="en")
-                    if g_en:
-                        fx.setdefault("news_48h", []).extend(g_en)
-                        used.append(f"2. Öncelikli Kaynak: Google News EN ({len(g_en)} haber)")
-
-                if not fx.get("news_48h"):
+                if not existing_news:
                     toks = _team_tokens(fx["home_team"]) + _team_tokens(fx["away_team"])
                     bbc_hits = []
                     for art in bbc_articles:
@@ -515,6 +681,7 @@ async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
                             bbc_hits.append(
                                 {
                                     "title": art["title"],
+                                    "description": art.get("description", ""),
                                     "source": "BBC Sport",
                                     "date": art["date"],
                                     "url": art["url"],
@@ -523,9 +690,28 @@ async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
                             )
                         if len(bbc_hits) >= 2:
                             break
+                    for item in bbc_hits:
+                        if item["title"] not in existing_titles:
+                            existing_news.append(item)
+                            existing_titles.add(item["title"])
                     if bbc_hits:
-                        fx.setdefault("news_48h", []).extend(bbc_hits)
                         used.append(f"2. Öncelikli Kaynak: BBC Sport RSS ({len(bbc_hits)} haber)")
+
+                # Analyze bilingual injury/suspension signals across ALL gathered 48h items
+                impact = _analyze_news_signals(existing_news, fx["home_team"], fx["away_team"])
+                fx["news_impact"] = impact
+
+                # Strip raw description before sending to frontend (keep top 6 unique items)
+                fx["news_48h"] = [
+                    {
+                        "title": n.get("title", ""),
+                        "source": n.get("source", ""),
+                        "date": n.get("date", ""),
+                        "url": n.get("url", ""),
+                        **({"priority_source": n["priority_source"]} if n.get("priority_source") else {}),
+                    }
+                    for n in existing_news[:6]
+                ]
 
                 fx["secondary_sources_used"] = used
                 return bool(used)

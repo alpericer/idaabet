@@ -406,6 +406,13 @@ def analyze_fixture(
     else:
         lh, la = round(lh_stat, 2), round(la_stat, 2)
 
+    # Apply conservative 48h injury/suspension impact before computing Dixon-Coles probs
+    news_impact = fixture.get("news_impact") or {}
+    h_mult = float(news_impact.get("home_lambda_mult", 1.0) or 1.0)
+    a_mult = float(news_impact.get("away_lambda_mult", 1.0) or 1.0)
+    lh = round(max(0.25, lh * h_mult), 2)
+    la = round(max(0.22, la * a_mult), 2)
+
     raw_probs = compute_poisson_markets(lh, la)
 
     probs, market_odds, market_sources, market_is_iddaa = _merge_odds_and_blend(
@@ -498,6 +505,8 @@ def analyze_fixture(
     if change_pct is not None:
         sign = "+" if change_pct > 0 else ""
         parts_txt.append(f"Açılış {opening_odd:.2f} → {bookie_cur or iddaa_cur:.2f} ({sign}{change_pct}%).")
+    if news_impact.get("home_neg_count", 0) or news_impact.get("away_neg_count", 0):
+        parts_txt.append(f"48s kadro/sakatlık taraması: {news_impact.get('summary')}.")
 
     secondary_used = list(fixture.get("secondary_sources_used") or [])
     engine_label = "İddaa + Dixon-Coles" if iddaa_odds else "DraftKings + Dixon-Coles"
@@ -530,7 +539,8 @@ def analyze_fixture(
         "h2h": h2h,
         "bookmakers": list(fixture.get("bookmakers") or []),
         "news_48h": list(fixture.get("news_48h") or []),
-        "injuries_summary": "Haberlerde doğrulanmış kadro/sakatlık başlıklarını inceleyin." if fixture.get("news_48h") else "Bulamadım",
+        "news_impact": news_impact or None,
+        "injuries_summary": news_impact.get("summary") or "Bulamadım",
         "secondary_sources_used": secondary_used,
         "odds_movement": odds_movement,
         "play_distribution": play_distribution,

@@ -1,4 +1,4 @@
-import { buildThreeTierCoupons, evaluateMatchValue } from "./math_engine.js?v=6";
+import { buildThreeTierCoupons, evaluateMatchValue } from "./math_engine.js?v=7";
 import {
   exportBackupJson,
   importBackupJson,
@@ -12,7 +12,7 @@ import {
   saveGuestEliminated,
   saveLastAnalysis,
   savePrefs,
-} from "./storage.js?v=6";
+} from "./storage.js?v=7";
 import {
   couponSignature,
   esc,
@@ -25,7 +25,7 @@ import {
   renderSimpleCouponCards,
   renderTrackingPanel,
   renderTransparencySummary,
-} from "./ui.js?v=6";
+} from "./ui.js?v=7";
 
 const AVATAR_EMOJIS = ["⚽", "🔥", "🏆", "🦁", "🦅", "💛", "💙", "❤️", "🎯", "📈", "👑", "⚡"];
 const AVATAR_COLORS = ["#f5c518", "#22c55e", "#38bdf8", "#ef4444", "#a855f7", "#f97316", "#ec4899", "#14b8a6"];
