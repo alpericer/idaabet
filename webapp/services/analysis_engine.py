@@ -201,6 +201,118 @@ def _build_play_distribution(
     }
 
 
+def _over_prob_for_line(lh: float, la: float, line: float) -> float:
+    probs = compute_poisson_markets(lh, la)
+    if line == 2.5:
+        return probs["2.5 Üst"] / 100.0
+    if line == 3.5:
+        return (100.0 - probs["3.5 Alt"]) / 100.0
+    if line == 1.5:
+        return probs["1.5 Üst"] / 100.0
+    # Generic Poisson fallback for other half lines (e.g. 3.0)
+    threshold = int(math.floor(line)) + 1
+    p_h = [_poisson_pmf(i, lh) for i in range(8)]
+    p_a = [_poisson_pmf(j, la) for j in range(8)]
+    over_p = 0.0
+    norm = 0.0
+    for h in range(8):
+        for a in range(8):
+            p = p_h[h] * p_a[a] * _dixon_coles_tau(h, a, lh, la, rho=-0.10)
+            norm += p
+            if h + a >= threshold:
+                over_p += p
+    return over_p / max(1e-9, norm)
+
+
+def _solve_market_lambdas(
+    fixture: dict[str, Any],
+    iddaa_odds: dict[str, float] | None,
+    espn_odds: dict[str, float | None],
+) -> tuple[float, float] | None:
+    """Solve (lambda_home, lambda_away) matching vig-removed bookmaker 1X2 & total lines."""
+    iddaa_map = iddaa_odds or {}
+    ref_1x2 = {
+        k: (espn_odds.get(k) if espn_odds.get(k) else iddaa_map.get(k))
+        for k in ("MS 1", "MS X", "MS 2")
+    }
+    has_1x2 = all(ref_1x2.get(k) and float(ref_1x2[k]) > 1.01 for k in ("MS 1", "MS X", "MS 2"))
+
+    # Determine sharpest total line & vig-removed over probability
+    total_line: float | None = None
+    target_over: float | None = None
+    if iddaa_map.get("2.5 Üst") and iddaa_map.get("2.5 Alt"):
+        oo, ou = float(iddaa_map["2.5 Üst"]), float(iddaa_map["2.5 Alt"])
+        if oo > 1.01 and ou > 1.01:
+            total_line = 2.5
+            target_over = (1.0 / oo) / ((1.0 / oo) + (1.0 / ou))
+    if (
+        fixture.get("espn_total_line")
+        and fixture.get("espn_total_over_odd")
+        and fixture.get("espn_total_under_odd")
+    ):
+        el = float(fixture["espn_total_line"])
+        eo = float(fixture["espn_total_over_odd"])
+        eu = float(fixture["espn_total_under_odd"])
+        if el in (1.5, 2.5, 3.0, 3.5) and eo > 1.01 and eu > 1.01:
+            total_line = el
+            target_over = (1.0 / eo) / ((1.0 / eo) + (1.0 / eu))
+
+    if not has_1x2 and target_over is None:
+        return None
+
+    # Step 1: Solve total expected goals to match vig-removed Over/Under line
+    total_g = 2.72
+    if total_line is not None and target_over is not None:
+        best_err = 999.0
+        g = 1.4
+        while g <= 4.7:
+            p_ov = _over_prob_for_line(g * 0.54, g * 0.46, total_line)
+            err = abs(p_ov - target_over)
+            if err < best_err:
+                best_err = err
+                total_g = g
+            g += 0.08
+
+    if not has_1x2:
+        return round(total_g * 0.54, 3), round(total_g * 0.46, 3)
+
+    # Step 2: Solve home goal share to match vig-removed 1X2 probabilities
+    o1, ox, o2 = float(ref_1x2["MS 1"]), float(ref_1x2["MS X"]), float(ref_1x2["MS 2"])
+    inv_s = (1.0 / o1) + (1.0 / ox) + (1.0 / o2)
+    t1, tx, t2 = (1.0 / o1) / inv_s, (1.0 / ox) / inv_s, (1.0 / o2) / inv_s
+
+    best_share = 0.54
+    best_loss = 999.0
+    sh = 0.14
+    while sh <= 0.88:
+        p = compute_poisson_markets(max(0.20, total_g * sh), max(0.20, total_g * (1.0 - sh)))
+        loss = (p["MS 1"] / 100.0 - t1) ** 2 + (p["MS X"] / 100.0 - tx) ** 2 + (p["MS 2"] / 100.0 - t2) ** 2
+        if loss < best_loss:
+            best_loss = loss
+            best_share = sh
+        sh += 0.015
+
+    # Fine-tune total_g once share is known for extreme lopsided matches
+    if total_line is not None and target_over is not None:
+        best_err = 999.0
+        best_g = total_g
+        g = max(1.4, total_g - 0.6)
+        while g <= min(4.8, total_g + 0.6):
+            p_ov = _over_prob_for_line(max(0.20, g * best_share), max(0.20, g * (1.0 - best_share)), total_line)
+            err = abs(p_ov - target_over)
+            if err < best_err:
+                best_err = err
+                best_g = g
+            g += 0.06
+        total_g = best_g
+
+    return max(0.22, min(3.8, total_g * best_share)), max(0.22, min(3.4, total_g * (1.0 - best_share)))
+
+
+def _clamp(val: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, val))
+
+
 def _merge_odds_and_blend(
     raw_probs: dict[str, float],
     iddaa_odds: dict[str, float] | None,
@@ -223,6 +335,18 @@ def _merge_odds_and_blend(
             out_sources[mkt] = "DraftKings (İddaa değil)"
             out_is_iddaa[mkt] = False
 
+    # Vig-removed sanity clamp (±7.5%) on every real market pair — prevents hallucinated huge edges!
+    def _clamp_pair(k_a: str, k_b: str) -> None:
+        oa = espn_odds.get(k_a) if (espn_odds.get(k_a) and espn_odds.get(k_b)) else iddaa_map.get(k_a)
+        ob = espn_odds.get(k_b) if (espn_odds.get(k_a) and espn_odds.get(k_b)) else iddaa_map.get(k_b)
+        if oa and ob and float(oa) > 1.01 and float(ob) > 1.01:
+            pa_m = (1.0 / float(oa)) / ((1.0 / float(oa)) + (1.0 / float(ob))) * 100.0
+            pa_b = 0.72 * pa_m + 0.28 * blended[k_a]
+            pa_b = _clamp(pa_b, pa_m - 7.5, pa_m + 7.5)
+            pa_b = _clamp(pa_b, 4.0, 96.0)
+            blended[k_a] = round(pa_b, 1)
+            blended[k_b] = round(100.0 - pa_b, 1)
+
     ref_1x2 = {
         k: (espn_odds.get(k) if espn_odds.get(k) else iddaa_map.get(k))
         for k in ("MS 1", "MS X", "MS 2")
@@ -231,28 +355,23 @@ def _merge_odds_and_blend(
         o1, ox, o2 = float(ref_1x2["MS 1"]), float(ref_1x2["MS X"]), float(ref_1x2["MS 2"])
         inv_s = (1.0 / o1) + (1.0 / ox) + (1.0 / o2)
         m1, mx, m2 = (1.0 / o1) / inv_s * 100.0, (1.0 / ox) / inv_s * 100.0, (1.0 / o2) / inv_s * 100.0
-        # 52% market / 48% Dixon-Coles+L5+H2H model
-        p1 = 0.52 * m1 + 0.48 * raw_probs["MS 1"]
-        px = 0.52 * mx + 0.48 * raw_probs["MS X"]
-        p2 = 0.52 * m2 + 0.48 * raw_probs["MS 2"]
-        s = p1 + px + p2
+        p1 = _clamp(0.75 * m1 + 0.25 * raw_probs["MS 1"], m1 - 7.5, m1 + 7.5)
+        px = _clamp(0.75 * mx + 0.25 * raw_probs["MS X"], mx - 7.5, mx + 7.5)
+        p2 = _clamp(0.75 * m2 + 0.25 * raw_probs["MS 2"], m2 - 7.5, m2 + 7.5)
+        s = max(1e-6, p1 + px + p2)
         blended["MS 1"] = round(p1 / s * 100.0, 1)
         blended["MS X"] = round(px / s * 100.0, 1)
-        blended["MS 2"] = round(p2 / s * 100.0, 1)
+        blended["MS 2"] = round(max(0.1, 100.0 - blended["MS 1"] - blended["MS X"]), 1)
         blended["ÇŞ 1X"] = round(blended["MS 1"] + blended["MS X"], 1)
         blended["ÇŞ X2"] = round(blended["MS X"] + blended["MS 2"], 1)
 
-    ref_ou = {
-        k: (espn_odds.get(k) if espn_odds.get(k) else iddaa_map.get(k))
-        for k in ("2.5 Üst", "2.5 Alt")
-    }
-    if all(ref_ou.get(k) and float(ref_ou[k]) > 1.01 for k in ("2.5 Üst", "2.5 Alt")):
-        oo, ou = float(ref_ou["2.5 Üst"]), float(ref_ou["2.5 Alt"])
-        inv_ou = (1.0 / oo) + (1.0 / ou)
-        mo = (1.0 / oo) / inv_ou * 100.0
-        po = 0.52 * mo + 0.48 * raw_probs["2.5 Üst"]
-        blended["2.5 Üst"] = round(po, 1)
-        blended["2.5 Alt"] = round(100.0 - po, 1)
+    _clamp_pair("2.5 Üst", "2.5 Alt")
+    _clamp_pair("KG Var", "KG Yok")
+
+    # Single-side 3.5 Alt / 1.5 Üst gentle anchor if available
+    if espn_odds.get("3.5 Alt") and espn_odds.get("3.5 Alt") > 1.01:
+        p_u35 = _clamp((1.0 / float(espn_odds["3.5 Alt"])) * 95.0, 12.0, 94.0)
+        blended["3.5 Alt"] = round(_clamp(0.75 * p_u35 + 0.25 * blended["3.5 Alt"], p_u35 - 7.5, p_u35 + 7.5), 1)
 
     margin = 1.05
     for mkt in ALL_MARKETS:
@@ -276,10 +395,18 @@ def analyze_fixture(
     iddaa_odds: dict[str, float] | None = None,
     safety_margin: int = 0,
 ) -> dict[str, Any]:
-    lh, la = _estimate_lambdas(fixture)
-    raw_probs = compute_poisson_markets(lh, la)
     espn_odds = fixture.get("espn_odds") or {}
     espn_open = fixture.get("espn_open_odds") or {}
+
+    lh_stat, la_stat = _estimate_lambdas(fixture)
+    mkt_lambdas = _solve_market_lambdas(fixture, iddaa_odds, espn_odds)
+    if mkt_lambdas:
+        lh = round(0.78 * mkt_lambdas[0] + 0.22 * lh_stat, 2)
+        la = round(0.78 * mkt_lambdas[1] + 0.22 * la_stat, 2)
+    else:
+        lh, la = round(lh_stat, 2), round(la_stat, 2)
+
+    raw_probs = compute_poisson_markets(lh, la)
 
     probs, market_odds, market_sources, market_is_iddaa = _merge_odds_and_blend(
         raw_probs, iddaa_odds, espn_odds
@@ -288,15 +415,26 @@ def analyze_fixture(
     def _score_market(mkt: str) -> float:
         p = probs[mkt]
         o = market_odds[mkt]
-        edge = (p / 100.0) * o - 1.0
-        iddaa_bonus = 0.05 if market_is_iddaa[mkt] else 0.0
-        real_bonus = 0.03 if "Tahmini" not in market_sources[mkt] else 0.0
-        variety_bonus = 0.02 if mkt not in ("MS 1", "MS X", "MS 2") else 0.0
-        prob_bonus = 0.02 if 42.0 <= p <= 78.0 else -0.05
-        return edge + iddaa_bonus + real_bonus + variety_bonus + prob_bonus
+        raw_edge = (p / 100.0) * o - 1.0
+        clamped_edge = _clamp(raw_edge, -0.08, 0.14)
+        iddaa_bonus = 0.04 if market_is_iddaa[mkt] else 0.0
+        real_bonus = 0.025 if "Tahmini" not in market_sources[mkt] else 0.0
+        variety_bonus = 0.015 if mkt not in ("MS 1", "MS X", "MS 2") else 0.0
+        return clamped_edge * 1.4 + (p / 100.0) * 0.25 + iddaa_bonus + real_bonus + variety_bonus
 
-    candidates = [m for m in ALL_MARKETS if 30.0 <= probs[m] <= 84.0]
-    selected_market = max(candidates or ALL_MARKETS, key=_score_market)
+    # Football-logical filter: avoid blind longshot traps and trivial 1.06 odds
+    candidates = [
+        m for m in ALL_MARKETS
+        if 45.0 <= probs[m] <= 80.0 and 1.25 <= market_odds[m] <= 3.10
+    ]
+    if not candidates:
+        candidates = [
+            m for m in ALL_MARKETS
+            if 38.0 <= probs[m] <= 85.0 and 1.18 <= market_odds[m] <= 3.50
+        ]
+    # Prefer real bookmaker odds when available
+    real_candidates = [m for m in candidates if "Tahmini" not in market_sources[m]]
+    selected_market = max(real_candidates or candidates or ALL_MARKETS, key=_score_market)
     selected_prob = probs[selected_market]
     current_odd = float(market_odds[selected_market])
 

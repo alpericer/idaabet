@@ -325,8 +325,6 @@ async def fetch_day_fixtures(day_offset: int = 0, league_filter: str = "all") ->
                     "MS 1": _get_nested_odd(odds_obj, ("moneyline", "home", "open", "odds")),
                     "MS X": _get_nested_odd(odds_obj, ("moneyline", "draw", "open", "odds")),
                     "MS 2": _get_nested_odd(odds_obj, ("moneyline", "away", "open", "odds")),
-                    "2.5 Üst": _get_nested_odd(odds_obj, ("total", "over", "open", "odds")),
-                    "2.5 Alt": _get_nested_odd(odds_obj, ("total", "under", "open", "odds")),
                 }
                 raw_odds = {
                     "MS 1": _get_nested_odd(odds_obj, ("moneyline", "home", "close", "odds"), ("moneyline", "home", "open", "odds")),
@@ -337,9 +335,52 @@ async def fetch_day_fixtures(day_offset: int = 0, league_filter: str = "all") ->
                         ("drawOdds", "moneyLine"),
                     ),
                     "MS 2": _get_nested_odd(odds_obj, ("moneyline", "away", "close", "odds"), ("moneyline", "away", "open", "odds")),
-                    "2.5 Üst": _get_nested_odd(odds_obj, ("total", "over", "close", "odds"), ("total", "over", "open", "odds")),
-                    "2.5 Alt": _get_nested_odd(odds_obj, ("total", "under", "close", "odds"), ("total", "under", "open", "odds")),
                 }
+
+                # Strictly check total line (2.5 vs 3.5) — NEVER map 3.5 odds into 2.5!
+                def _parse_line_val(v: Any) -> float | None:
+                    if v is None:
+                        return None
+                    s = str(v).lower().replace("o", "").replace("u", "").strip()
+                    try:
+                        return float(s)
+                    except ValueError:
+                        return None
+
+                close_line = _parse_line_val(
+                    ((odds_obj or {}).get("total") or {}).get("over", {}).get("close", {}).get("line")
+                    if isinstance(odds_obj, dict)
+                    else None
+                )
+                if close_line is None and isinstance(odds_obj, dict):
+                    close_line = _parse_line_val(odds_obj.get("overUnder"))
+                open_line = _parse_line_val(
+                    ((odds_obj or {}).get("total") or {}).get("over", {}).get("open", {}).get("line")
+                    if isinstance(odds_obj, dict)
+                    else None
+                )
+
+                close_over = _get_nested_odd(odds_obj, ("total", "over", "close", "odds"), ("total", "over", "open", "odds"))
+                close_under = _get_nested_odd(odds_obj, ("total", "under", "close", "odds"), ("total", "under", "open", "odds"))
+                open_over = _get_nested_odd(odds_obj, ("total", "over", "open", "odds"))
+                open_under = _get_nested_odd(odds_obj, ("total", "under", "open", "odds"))
+
+                if close_line == 2.5:
+                    if close_over:
+                        raw_odds["2.5 Üst"] = close_over
+                    if close_under:
+                        raw_odds["2.5 Alt"] = close_under
+                elif close_line == 3.5:
+                    if close_under:
+                        raw_odds["3.5 Alt"] = close_under
+
+                if open_line == 2.5:
+                    if open_over:
+                        raw_open_odds["2.5 Üst"] = open_over
+                    if open_under:
+                        raw_open_odds["2.5 Alt"] = open_under
+                elif open_line == 3.5 and open_under:
+                    raw_open_odds["3.5 Alt"] = open_under
 
                 home_team_obj = home.get("team") or {}
                 away_team_obj = away.get("team") or {}
@@ -378,6 +419,9 @@ async def fetch_day_fixtures(day_offset: int = 0, league_filter: str = "all") ->
                         "away_standing": away_standing,
                         "espn_open_odds": raw_open_odds,
                         "espn_odds": raw_odds,
+                        "espn_total_line": close_line,
+                        "espn_total_over_odd": close_over,
+                        "espn_total_under_odd": close_under,
                         "bookmakers": [],
                         "last5_stats": None,
                         "h2h": None,

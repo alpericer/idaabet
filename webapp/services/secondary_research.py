@@ -446,13 +446,50 @@ async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
                         cu = _extract_core_decimal(dk, "current", "under", "decimal")
 
                         got_any = False
-                        for k, v in (("MS 1", o1), ("MS X", ox), ("MS 2", o2), ("2.5 Üst", oo), ("2.5 Alt", ou)):
+                        for k, v in (("MS 1", o1), ("MS X", ox), ("MS 2", o2)):
                             if v:
                                 open_map[k] = v
                                 got_any = True
-                        for k, v in (("MS 1", c1), ("MS X", cx), ("MS 2", c2), ("2.5 Üst", co), ("2.5 Alt", cu)):
+                        for k, v in (("MS 1", c1), ("MS X", cx), ("MS 2", c2)):
                             if v and not cur_map.get(k):
                                 cur_map[k] = v
+
+                        def _core_line(section: str) -> float | None:
+                            t = (dk.get(section) or {}).get("total") or {}
+                            raw = t.get("alternateDisplayValue") or t.get("american")
+                            try:
+                                return float(str(raw).strip()) if raw is not None else None
+                            except ValueError:
+                                return None
+
+                        open_line = _core_line("open")
+                        cur_line = _core_line("current")
+                        if open_line == 2.5:
+                            if oo:
+                                open_map["2.5 Üst"] = oo
+                                got_any = True
+                            if ou:
+                                open_map["2.5 Alt"] = ou
+                                got_any = True
+                        elif open_line == 3.5 and ou:
+                            open_map["3.5 Alt"] = ou
+                            got_any = True
+
+                        if cur_line == 2.5:
+                            if co and not cur_map.get("2.5 Üst"):
+                                cur_map["2.5 Üst"] = co
+                            if cu and not cur_map.get("2.5 Alt"):
+                                cur_map["2.5 Alt"] = cu
+                        elif cur_line == 3.5 and cu and not cur_map.get("3.5 Alt"):
+                            cur_map["3.5 Alt"] = cu
+
+                        if cur_line and not fx.get("espn_total_line"):
+                            fx["espn_total_line"] = cur_line
+                            if co:
+                                fx["espn_total_over_odd"] = co
+                            if cu:
+                                fx["espn_total_under_odd"] = cu
+
                         if got_any:
                             used.append("2. Öncelikli Kaynak: ESPN Core Odds (Açılış oranları)")
 
