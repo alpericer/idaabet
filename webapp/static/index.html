@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1722" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Değer Analiz" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <title>Değer Odaklı Maç Analiz ve Topluluk Platformu</title>
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/icon.svg" alt="" class="brand-icon" />
+      <div>
+        <h1>Değer<span>Analiz</span></h1>
+        <p>İddaa Resmi • Açılış Oranı • 2. Kaynak</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <nav class="desktop-tabs" aria-label="Ana sekmeler">
+        <button class="d-tab active" data-tab-target="analyze">Analiz</button>
+        <button class="d-tab" data-tab-target="tracking">Takip</button>
+        <button class="d-tab" data-tab-target="community">Topluluk</button>
+        <button class="d-tab" data-tab-target="profile">Profil</button>
+      </nav>
+      <button type="button" id="headerUserBtn" class="user-pill">Giriş / Üye Ol</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="globalBanner" class="banner hidden" role="status"></div>
+
+    <!-- ============================================================ -->
+    <!-- EKRAN 1: ANALİZ                                              -->
+    <!-- ============================================================ -->
+    <section id="screen-analyze" class="screen active">
+      <div class="card hero-controls">
+        <div class="ctrl-row">
+          <div class="seg-group" aria-label="Tarih seçici">
+            <button type="button" class="seg-btn active" data-day="today">Bugün</button>
+            <button type="button" class="seg-btn" data-day="tomorrow">Yarın</button>
+          </div>
+
+          <div class="seg-group" aria-label="Mod seçici">
+            <button type="button" class="seg-btn active" data-mode="live">Canlı</button>
+            <button type="button" class="seg-btn" data-mode="demo">Demo</button>
+          </div>
+
+          <select id="leagueSelect" class="league-select" aria-label="Lig seçici">
+            <option value="all">Tüm Ligler</option>
+            <option value="tur.1">Süper Lig</option>
+            <option value="eng.1">Premier League</option>
+            <option value="esp.1">La Liga</option>
+            <option value="ger.1">Bundesliga</option>
+            <option value="ita.1">Serie A</option>
+            <option value="fra.1">Ligue 1</option>
+            <option value="uefa.champions">Şampiyonlar Ligi</option>
+          </select>
+        </div>
+
+        <div class="action-row">
+          <button id="startBtn" class="btn-primary btn-lg">Başla</button>
+          <button id="statusBtn" class="btn-secondary btn-lg">Durum</button>
+        </div>
+
+        <div class="status-meta-row">
+          <span id="modeBadge" class="mode-badge live">Canlı Akış</span>
+          <span id="lastRunText" class="muted">Hazır</span>
+        </div>
+      </div>
+
+      <div id="warningsBox" class="warnings-box hidden"></div>
+
+      <div class="kpi-grid">
+        <div class="card kpi-card">
+          <span>Analiz Edilen</span>
+          <strong id="kpiTotal">0</strong>
+        </div>
+        <div class="card kpi-card">
+          <span>Değerli</span>
+          <strong id="kpiValuable" class="pos">0</strong>
+        </div>
+        <div class="card kpi-card">
+          <span>İddaa Resmi Oran</span>
+          <strong id="kpiIddaa" class="accent">0</strong>
+        </div>
+        <div class="card kpi-card">
+          <span>2. Kaynak Araştırma</span>
+          <strong id="kpiSecondary" class="blue">0</strong>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <div>
+          <h2>Oran Hareketi, Oynanma Dağılımı &amp; Değer Tablosu</h2>
+          <p class="muted">Dışarıdan API gerekmez: İddaa resmi oranları, açılış oranları ve oynanma dağılımı otomatik çekilir. Oranı elle değiştirince karar anında güncellenir.</p>
+        </div>
+      </div>
+
+      <div id="comparisonTable" class="cmp-list">
+        <div class="empty-state">Güncel maçları analiz etmek için <strong>Başla</strong> butonuna dokunun.</div>
+      </div>
+
+      <div class="section-head">
+        <div>
+          <h2>3 Seviyeli Kupon Kurgusu</h2>
+          <p class="muted">Sadece <strong>Değerli</strong> maçlar alınır. Yeterli maç yoksa "Kupon çıkmaz" yazar.</p>
+        </div>
+      </div>
+
+      <div id="couponsGrid" class="coupons-grid"></div>
+
+      <div class="card transparency-card">
+        <h3>Şeffaflık &amp; 2. Öncelikli Kaynak Raporu</h3>
+        <div id="transparencyList" class="trans-list"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- EKRAN 2: TAKİP & İSTATİSTİK                                  -->
+    <!-- ============================================================ -->
+    <section id="screen-tracking" class="screen">
+      <div class="section-head first">
+        <div>
+          <h2>Kupon Takip &amp; Doğruluk İstatistiği</h2>
+          <p class="muted">Üye girişi yaptığında kuponların hesabında saklanır ve profilinde paylaşılır.</p>
+        </div>
+        <button id="statusCheckBtn2" class="btn-secondary btn-sm">Skorları Güncelle</button>
+      </div>
+
+      <div class="kpi-grid kpi-3">
+        <div class="card kpi-card">
+          <span>Kupon Tutma Oranı</span>
+          <strong id="statCouponRate" class="accent">%0.0</strong>
+          <small id="statCouponSub" class="muted">0 Tuttu / 0 Yattı</small>
+        </div>
+        <div class="card kpi-card">
+          <span>Maç İsabet Oranı</span>
+          <strong id="statLegRate" class="pos">%0.0</strong>
+          <small id="statLegSub" class="muted">0 / 0 maç</small>
+        </div>
+        <div class="card kpi-card">
+          <span>Elenen Maç Kurtarma</span>
+          <strong id="statSavedRate" class="blue">%0.0</strong>
+          <small id="statSavedSub" class="muted">0 tuzak elendi</small>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h2>Kayıtlı Kuponlarım</h2>
+      </div>
+      <div id="savedCouponsList" class="saved-list"></div>
+
+      <div class="section-head">
+        <div>
+          <h2>Elenen ("Oynanmaz") Maçlar</h2>
+          <p class="muted">Alt sınırın altında kaldığı için kupona alınmayan maçların sonuç takibi.</p>
+        </div>
+      </div>
+      <div class="card elim-card">
+        <div id="eliminatedList" class="elim-list"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- EKRAN 3: TOPLULUK                                            -->
+    <!-- ============================================================ -->
+    <section id="screen-community" class="screen">
+      <div class="section-head first">
+        <div>
+          <h2>Topluluk &amp; Üye Profilleri</h2>
+          <p class="muted">Üyelerin herkese açık profillerini ve paylaştıkları kuponları incele.</p>
+        </div>
+        <button id="refreshCommunityBtn" class="btn-secondary btn-sm">Yenile</button>
+      </div>
+
+      <div id="communityProfiles" class="members-grid"></div>
+
+      <div class="section-head">
+        <h2>Son Paylaşılan Kuponlar</h2>
+      </div>
+      <div id="communityCoupons" class="saved-list"></div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- EKRAN 4: PROFİL & HESAP                                      -->
+    <!-- ============================================================ -->
+    <section id="screen-profile" class="screen">
+      <!-- Misafir / Giriş & Kayıt Kartı -->
+      <div id="authGuestCard" class="card auth-card">
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab active" data-auth-tab="login">Giriş Yap</button>
+          <button type="button" class="auth-tab" data-auth-tab="register">Üye Ol</button>
+        </div>
+        <form id="authForm" class="auth-form">
+          <div id="authDisplayGroup" class="field-group hidden">
+            <label for="authDisplayInput">Görünen Ad</label>
+            <input id="authDisplayInput" type="text" placeholder="Örn: Alper Yılmaz" maxlength="40" />
+          </div>
+          <div class="field-group">
+            <label for="authUsernameInput">Kullanıcı Adı</label>
+            <input id="authUsernameInput" type="text" placeholder="orn: alper_1905" required autocomplete="username" />
+          </div>
+          <div class="field-group">
+            <label for="authPasswordInput">Şifre</label>
+            <input id="authPasswordInput" type="password" placeholder="En az 4 karakter" required autocomplete="current-password" />
+          </div>
+          <button id="authSubmitBtn" type="submit" class="btn-primary">Giriş Yap</button>
+        </form>
+      </div>
+
+      <!-- Giriş Yapmış Kullanıcı Alanı -->
+      <div id="profileLoggedArea" class="hidden">
+        <div id="myProfileCardHost"></div>
+
+        <div class="card settings-card">
+          <h3>Profilimi Özelleştir</h3>
+          <form id="editProfileForm" class="profile-edit-form">
+            <div class="field-group">
+              <label for="editDisplayName">Görünen Ad</label>
+              <input id="editDisplayName" type="text" maxlength="40" required />
+            </div>
+            <div class="field-group">
+              <label for="editFavoriteTeam">Tuttuğum Takım</label>
+              <input id="editFavoriteTeam" type="text" placeholder="Örn: Galatasaray" maxlength="40" />
+            </div>
+            <div class="field-group full-span">
+              <label for="editBio">Biyografi</label>
+              <textarea id="editBio" rows="2" placeholder="Analiz tarzın, favori liglerin..." maxlength="220"></textarea>
+            </div>
+            <div class="field-group full-span">
+              <label>Avatar Simgesi</label>
+              <div id="emojiPicker" class="emoji-picker"></div>
+            </div>
+            <div class="field-group full-span">
+              <label>Avatar Rengi</label>
+              <div id="colorPicker" class="color-picker"></div>
+            </div>
+            <div class="field-group full-span">
+              <label>Profil Banner Teması</label>
+              <div id="bannerPicker" class="banner-picker">
+                <button type="button" class="banner-opt active" data-banner="gold">Altın</button>
+                <button type="button" class="banner-opt" data-banner="emerald">Zümrüt</button>
+                <button type="button" class="banner-opt" data-banner="ocean">Okyanus</button>
+                <button type="button" class="banner-opt" data-banner="crimson">Kızıl</button>
+                <button type="button" class="banner-opt" data-banner="violet">Mor</button>
+                <button type="button" class="banner-opt" data-banner="midnight">Gece</button>
+              </div>
+            </div>
+            <div class="field-group full-span">
+              <label class="toggle-row">
+                <input id="editIsPublic" type="checkbox" checked />
+                <span>Profilim ve paylaştığım kuponlar Topluluk'ta herkese açık görünsün</span>
+              </label>
+            </div>
+            <div class="form-actions full-span">
+              <button type="submit" class="btn-primary">Profili Kaydet</button>
+              <button type="button" id="logoutBtn" class="danger-btn">Çıkış Yap</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="section-head">
+          <h2>Hesabımda Paylaşılan Kuponlarım</h2>
+        </div>
+        <div id="mySharedCouponsList" class="saved-list"></div>
+      </div>
+
+      <!-- Tercihler & Yedekleme (API anahtarı alanı YOK) -->
+      <div class="card settings-card prefs-card">
+        <h3>Analiz Tercihleri &amp; Yedekleme</h3>
+        <div class="field-group">
+          <label>Güvenlik Payı (Alt Sınırın En Az Bu Kadar Üstü)</label>
+          <div class="seg-group wide">
+            <button type="button" class="seg-btn active" data-margin="0">%0</button>
+            <button type="button" class="seg-btn" data-margin="5">%5</button>
+            <button type="button" class="seg-btn" data-margin="10">%10</button>
+          </div>
+        </div>
+        <div class="backup-actions">
+          <button id="exportBtn" type="button" class="btn-primary">JSON Dışa Aktar</button>
+          <label class="btn-secondary file-btn">
+            JSON İçe Aktar
+            <input id="importInput" type="file" accept="application/json,.json" hidden />
+          </label>
+          <button id="clearAllDataBtn" type="button" class="danger-btn">Yerel Geçmişi Temizle</button>
+        </div>
+      </div>
+
+      <div class="card settings-card pwa-guide">
+        <h3>iPhone / iOS Safari Ana Ekrana Ekle (PWA)</h3>
+        <ol>
+          <li>Bu sayfayı <strong>Safari</strong> ile aç.</li>
+          <li>Alt çubuktaki <strong>Paylaş</strong> ikonuna dokun.</li>
+          <li><strong>"Ana Ekrana Ekle"</strong> seçeneğini onayla.</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <!-- Herkese Açık Üye Profil Modalı -->
+  <div id="publicProfileModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <button type="button" id="closeModalBtn" class="modal-close" aria-label="Kapat">✕</button>
+      <div id="publicProfileBody"></div>
+    </div>
+  </div>
+
+  <!-- Mobil Alt Navigasyon (4 Sekme, iOS safe-area uyumlu) -->
+  <nav class="bottom-nav" aria-label="Mobil navigasyon">
+    <button class="b-tab active" data-tab-target="analyze">
+      <span class="b-ico">📊</span>
+      <span>Analiz</span>
+    </button>
+    <button class="b-tab" data-tab-target="tracking">
+      <span class="b-ico">🧾</span>
+      <span>Takip <em id="navTrackedCount">0</em></span>
+    </button>
+    <button class="b-tab" data-tab-target="community">
+      <span class="b-ico">👥</span>
+      <span>Topluluk</span>
+    </button>
+    <button class="b-tab" data-tab-target="profile">
+      <span class="b-ico">👤</span>
+      <span>Profil</span>
+    </button>
+  </nav>
+
+  <script type="module" src="/static/js/main.js?v=5"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "Değer Odaklı Maç Analiz",
+  "short_name": "Değer Analiz",
+  "description": "Çoklu market değerli oran analizi, 48 saat haber kontrolü ve 3 seviyeli kupon takip uygulaması.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090e14",
+  "theme_color": "#0f1722",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
