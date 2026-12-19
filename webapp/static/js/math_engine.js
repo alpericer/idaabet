@@ -81,20 +81,25 @@ export function buildThreeTierCoupons(matches, safetyMargin = 0) {
   const valuable = evaluated.filter((m) => m.decision === "Değerli");
 
   const lowPool = valuable
-    .filter((m) => Number(m.probability) >= 52)
+    .filter((m) => Number(m.probability) >= 50)
     .sort((a, b) => Number(b.probability) - Number(a.probability) || Number(b.edge_pct) - Number(a.edge_pct));
   const lowPick = lowPool.length >= 2 ? lowPool.slice(0, 3) : [];
+  const lowIds = new Set(lowPick.map((m) => m.id));
 
   const midPool = [...valuable].sort((a, b) => {
-    const aScore = Number(a.probability) >= 44 && Number(a.probability) <= 72 ? 1 : 0;
-    const bScore = Number(b.probability) >= 44 && Number(b.probability) <= 72 ? 1 : 0;
+    const aScore = Number(a.probability) >= 44 && Number(a.probability) <= 74 ? 1 : 0;
+    const bScore = Number(b.probability) >= 44 && Number(b.probability) <= 74 ? 1 : 0;
     return bScore - aScore || Number(b.edge_pct) - Number(a.edge_pct);
   });
   const midPick = midPool.length >= 3 ? midPool.slice(0, 4) : [];
 
   const highPool = valuable
-    .filter((m) => Number(m.current_odd) >= 2.05 || Number(m.edge_pct) >= 6)
-    .sort((a, b) => Number(b.edge_pct) - Number(a.edge_pct) || Number(b.current_odd) - Number(a.current_odd));
+    .filter((m) => Number(m.current_odd) >= 1.75 || Number(m.edge_pct) >= 3.5)
+    .sort((a, b) => {
+      const aUniq = lowIds.has(a.id) ? 0 : 1;
+      const bUniq = lowIds.has(b.id) ? 0 : 1;
+      return bUniq - aUniq || Number(b.edge_pct) - Number(a.edge_pct) || Number(b.current_odd) - Number(a.current_odd);
+    });
   const highPick = highPool.length >= 2 ? highPool.slice(0, 3) : [];
 
   return [

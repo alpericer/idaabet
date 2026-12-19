@@ -1,4 +1,4 @@
-import { deriveCouponOverallStatus } from "./math_engine.js?v=7";
+import { deriveCouponOverallStatus } from "./math_engine.js?v=8";
 
 export function esc(str) {
   return String(str ?? "")

@@ -326,23 +326,35 @@ def _merge_odds_and_blend(
     iddaa_map = iddaa_odds or {}
 
     for mkt in ALL_MARKETS:
-        if iddaa_map.get(mkt) and float(iddaa_map[mkt]) > 1.01:
-            out_odds[mkt] = round(float(iddaa_map[mkt]), 2)
+        id_val = float(iddaa_map[mkt]) if iddaa_map.get(mkt) and float(iddaa_map[mkt]) > 1.01 else None
+        es_val = float(espn_odds[mkt]) if espn_odds.get(mkt) and float(espn_odds[mkt]) > 1.01 else None
+        if id_val and es_val:
+            # Pick the higher real bookmaker odd while tagging non-Iddaa clearly
+            if id_val >= es_val:
+                out_odds[mkt] = round(id_val, 2)
+                out_sources[mkt] = "İddaa Resmi"
+                out_is_iddaa[mkt] = True
+            else:
+                out_odds[mkt] = round(es_val, 2)
+                out_sources[mkt] = "DraftKings (İddaa değil)"
+                out_is_iddaa[mkt] = False
+        elif id_val:
+            out_odds[mkt] = round(id_val, 2)
             out_sources[mkt] = "İddaa Resmi"
             out_is_iddaa[mkt] = True
-        elif espn_odds.get(mkt) and float(espn_odds[mkt]) > 1.01:
-            out_odds[mkt] = round(float(espn_odds[mkt]), 2)
+        elif es_val:
+            out_odds[mkt] = round(es_val, 2)
             out_sources[mkt] = "DraftKings (İddaa değil)"
             out_is_iddaa[mkt] = False
 
-    # Vig-removed sanity clamp (±7.5%) on every real market pair — prevents hallucinated huge edges!
+    # Vig-removed sanity clamp (±10.5%) on every real market pair — allows real value while blocking absurd edges!
     def _clamp_pair(k_a: str, k_b: str) -> None:
         oa = espn_odds.get(k_a) if (espn_odds.get(k_a) and espn_odds.get(k_b)) else iddaa_map.get(k_a)
         ob = espn_odds.get(k_b) if (espn_odds.get(k_a) and espn_odds.get(k_b)) else iddaa_map.get(k_b)
         if oa and ob and float(oa) > 1.01 and float(ob) > 1.01:
             pa_m = (1.0 / float(oa)) / ((1.0 / float(oa)) + (1.0 / float(ob))) * 100.0
-            pa_b = 0.72 * pa_m + 0.28 * blended[k_a]
-            pa_b = _clamp(pa_b, pa_m - 7.5, pa_m + 7.5)
+            pa_b = 0.65 * pa_m + 0.35 * blended[k_a]
+            pa_b = _clamp(pa_b, pa_m - 10.5, pa_m + 10.5)
             pa_b = _clamp(pa_b, 4.0, 96.0)
             blended[k_a] = round(pa_b, 1)
             blended[k_b] = round(100.0 - pa_b, 1)
@@ -355,9 +367,9 @@ def _merge_odds_and_blend(
         o1, ox, o2 = float(ref_1x2["MS 1"]), float(ref_1x2["MS X"]), float(ref_1x2["MS 2"])
         inv_s = (1.0 / o1) + (1.0 / ox) + (1.0 / o2)
         m1, mx, m2 = (1.0 / o1) / inv_s * 100.0, (1.0 / ox) / inv_s * 100.0, (1.0 / o2) / inv_s * 100.0
-        p1 = _clamp(0.75 * m1 + 0.25 * raw_probs["MS 1"], m1 - 7.5, m1 + 7.5)
-        px = _clamp(0.75 * mx + 0.25 * raw_probs["MS X"], mx - 7.5, mx + 7.5)
-        p2 = _clamp(0.75 * m2 + 0.25 * raw_probs["MS 2"], m2 - 7.5, m2 + 7.5)
+        p1 = _clamp(0.65 * m1 + 0.35 * raw_probs["MS 1"], m1 - 10.5, m1 + 10.5)
+        px = _clamp(0.65 * mx + 0.35 * raw_probs["MS X"], mx - 10.5, mx + 10.5)
+        p2 = _clamp(0.65 * m2 + 0.35 * raw_probs["MS 2"], m2 - 10.5, m2 + 10.5)
         s = max(1e-6, p1 + px + p2)
         blended["MS 1"] = round(p1 / s * 100.0, 1)
         blended["MS X"] = round(px / s * 100.0, 1)
@@ -368,10 +380,10 @@ def _merge_odds_and_blend(
     _clamp_pair("2.5 Üst", "2.5 Alt")
     _clamp_pair("KG Var", "KG Yok")
 
-    # Single-side 3.5 Alt / 1.5 Üst gentle anchor if available
+    # Single-side 3.5 Alt gentle anchor if available
     if espn_odds.get("3.5 Alt") and espn_odds.get("3.5 Alt") > 1.01:
         p_u35 = _clamp((1.0 / float(espn_odds["3.5 Alt"])) * 95.0, 12.0, 94.0)
-        blended["3.5 Alt"] = round(_clamp(0.75 * p_u35 + 0.25 * blended["3.5 Alt"], p_u35 - 7.5, p_u35 + 7.5), 1)
+        blended["3.5 Alt"] = round(_clamp(0.65 * p_u35 + 0.35 * blended["3.5 Alt"], p_u35 - 10.5, p_u35 + 10.5), 1)
 
     margin = 1.05
     for mkt in ALL_MARKETS:
@@ -401,8 +413,8 @@ def analyze_fixture(
     lh_stat, la_stat = _estimate_lambdas(fixture)
     mkt_lambdas = _solve_market_lambdas(fixture, iddaa_odds, espn_odds)
     if mkt_lambdas:
-        lh = round(0.78 * mkt_lambdas[0] + 0.22 * lh_stat, 2)
-        la = round(0.78 * mkt_lambdas[1] + 0.22 * la_stat, 2)
+        lh = round(0.68 * mkt_lambdas[0] + 0.32 * lh_stat, 2)
+        la = round(0.68 * mkt_lambdas[1] + 0.32 * la_stat, 2)
     else:
         lh, la = round(lh_stat, 2), round(la_stat, 2)
 
@@ -419,29 +431,45 @@ def analyze_fixture(
         raw_probs, iddaa_odds, espn_odds
     )
 
+    def _is_val_mkt(mkt: str) -> bool:
+        p = probs[mkt]
+        o = market_odds[mkt]
+        alt = round(100.0 / p, 2)
+        eff = round(alt * (1.0 + safety_margin / 100.0), 2)
+        return o >= eff
+
     def _score_market(mkt: str) -> float:
         p = probs[mkt]
         o = market_odds[mkt]
         raw_edge = (p / 100.0) * o - 1.0
         clamped_edge = _clamp(raw_edge, -0.08, 0.14)
-        iddaa_bonus = 0.04 if market_is_iddaa[mkt] else 0.0
+        iddaa_bonus = 0.03 if market_is_iddaa[mkt] else 0.0
         real_bonus = 0.025 if "Tahmini" not in market_sources[mkt] else 0.0
         variety_bonus = 0.015 if mkt not in ("MS 1", "MS X", "MS 2") else 0.0
         return clamped_edge * 1.4 + (p / 100.0) * 0.25 + iddaa_bonus + real_bonus + variety_bonus
 
-    # Football-logical filter: avoid blind longshot traps and trivial 1.06 odds
+    # Value-first football-logical filter: never miss a real valuable market on a match
     candidates = [
         m for m in ALL_MARKETS
-        if 45.0 <= probs[m] <= 80.0 and 1.25 <= market_odds[m] <= 3.10
+        if 42.0 <= probs[m] <= 80.0 and 1.28 <= market_odds[m] <= 3.30
     ]
     if not candidates:
         candidates = [
             m for m in ALL_MARKETS
             if 38.0 <= probs[m] <= 85.0 and 1.18 <= market_odds[m] <= 3.50
         ]
-    # Prefer real bookmaker odds when available
+
     real_candidates = [m for m in candidates if "Tahmini" not in market_sources[m]]
-    selected_market = max(real_candidates or candidates or ALL_MARKETS, key=_score_market)
+    valuable_real = [m for m in real_candidates if _is_val_mkt(m)]
+    valuable_any = [m for m in candidates if _is_val_mkt(m)]
+
+    if valuable_real:
+        selected_market = max(valuable_real, key=_score_market)
+    elif valuable_any:
+        selected_market = max(valuable_any, key=_score_market)
+    else:
+        selected_market = max(real_candidates or candidates or ALL_MARKETS, key=_score_market)
+
     selected_prob = probs[selected_market]
     current_odd = float(market_odds[selected_market])
 
@@ -627,22 +655,23 @@ def build_three_tier_coupons(matches: list[dict[str, Any]], safety_margin: int =
     valuable = [m for m in matches if m.get("decision") == "Değerli"]
 
     low_pool = sorted(
-        [m for m in valuable if float(m["probability"]) >= 52.0],
+        [m for m in valuable if float(m["probability"]) >= 50.0],
         key=lambda m: (float(m["probability"]), float(m["edge_pct"])),
         reverse=True,
     )
     low_pick = low_pool[:3] if len(low_pool) >= 2 else []
+    low_ids = {m["id"] for m in low_pick}
 
     mid_pool = sorted(
         valuable,
-        key=lambda m: (1 if 44.0 <= float(m["probability"]) <= 72.0 else 0, float(m["edge_pct"])),
+        key=lambda m: (1 if 44.0 <= float(m["probability"]) <= 74.0 else 0, float(m["edge_pct"])),
         reverse=True,
     )
     mid_pick = mid_pool[:4] if len(mid_pool) >= 3 else []
 
     high_pool = sorted(
-        [m for m in valuable if float(m["current_odd"]) >= 2.05 or float(m["edge_pct"]) >= 6.0],
-        key=lambda m: (float(m["edge_pct"]), float(m["current_odd"])),
+        [m for m in valuable if float(m["current_odd"]) >= 1.75 or float(m["edge_pct"]) >= 3.5],
+        key=lambda m: (0 if m["id"] in low_ids else 1, float(m["edge_pct"]), float(m["current_odd"])),
         reverse=True,
     )
     high_pick = high_pool[:3] if len(high_pool) >= 2 else []
