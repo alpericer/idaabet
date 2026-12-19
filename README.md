@@ -15,7 +15,12 @@ Mobil öncelikli (iOS Safari PWA uyumlu), harici API anahtarı gerektirmeyen de�
 2. Bu GitHub reposunu (`alpericer/idaabet`) bağla (`render.yaml` otomatik algılanır).
 3. **Apply / Deploy** butonuna tıkla; 1–2 dakika içinde kalıcı `https://...onrender.com` adresin hazır olur.
 
-> **Not:** Ücretsiz Render planında SQLite veritabanı uyku/redeploy sonrası sıfırlanabilir. Kalıcı kullanıcı/kupon saklamak için ücretli planda Persistent Disk bağlayıp `DB_PATH` ortam değişkenini disk yoluna (ör. `/var/data/app.db`) ayarlayabilirsiniz.
+> **Kalıcı PC ↔ Telefon Senkronizasyonu (Ücretsiz PostgreSQL — 2 Dakika):**
+> 1. [neon.tech](https://neon.tech) veya [supabase.com](https://supabase.com) üzerinden ücretsiz bir PostgreSQL veritabanı aç ve bağlantı adresini (`postgresql://...`) kopyala.
+> 2. Render → **idaabet** servisi → **Environment** → **Add Environment Variable**:
+>    - Key: `DATABASE_URL`
+>    - Value: kopyaladığın `postgresql://...` adresi
+> 3. **Save Changes** dediğinde uygulama otomatik olarak PostgreSQL'e geçer; bilgisayar ve telefonunda aynı kullanıcı adıyla giriş yaptığında tüm kuponların, istatistiklerin ve son analizin kalıcı olarak senkronize edilir!
 
 ## Yerel Çalıştırma
 ```bash

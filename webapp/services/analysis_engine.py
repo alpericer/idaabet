@@ -26,6 +26,19 @@ def _poisson_pmf(k: int, lam: float) -> float:
     return math.exp(-lam) * (lam ** k) / math.factorial(k)
 
 
+def _dixon_coles_tau(h: int, a: int, lh: float, la: float, rho: float = -0.10) -> float:
+    """Dixon-Coles low-score correlation adjustment for (0,0), (0,1), (1,0), (1,1)."""
+    if h == 0 and a == 0:
+        return max(0.05, 1.0 - lh * la * rho)
+    if h == 0 and a == 1:
+        return max(0.05, 1.0 + lh * rho)
+    if h == 1 and a == 0:
+        return max(0.05, 1.0 + la * rho)
+    if h == 1 and a == 1:
+        return max(0.05, 1.0 - rho)
+    return 1.0
+
+
 def _form_score(form_tr: list[str]) -> float:
     if not form_tr:
         return 1.35
@@ -48,25 +61,55 @@ def _estimate_lambdas(fixture: dict[str, Any]) -> tuple[float, float]:
     sa = fixture.get("away_standing")
     league_avg = 1.36
 
+    # 1. Season standings attack/defense (weight 0.50 when available)
     if sh and sa and sh.get("played") and sa.get("played") and sh["played"] >= 3 and sa["played"] >= 3:
         h_gf = float(sh.get("gf", sh["played"] * league_avg)) / float(sh["played"])
         h_ga = float(sh.get("ga", sh["played"] * league_avg)) / float(sh["played"])
         a_gf = float(sa.get("gf", sa["played"] * league_avg)) / float(sa["played"])
         a_ga = float(sa.get("ga", sa["played"] * league_avg)) / float(sa["played"])
-        base_lh = 0.55 * h_gf + 0.45 * a_ga
-        base_la = 0.55 * a_gf + 0.45 * h_ga
+        st_lh = 0.55 * h_gf + 0.45 * a_ga
+        st_la = 0.55 * a_gf + 0.45 * h_ga
     else:
         ppg_h = _record_ppg(fixture.get("home_record"), sh)
         ppg_a = _record_ppg(fixture.get("away_record"), sa)
-        base_lh = 1.15 + 0.24 * (ppg_h - 1.3) - 0.14 * (ppg_a - 1.3)
-        base_la = 1.05 + 0.24 * (ppg_a - 1.3) - 0.14 * (ppg_h - 1.3)
+        st_lh = 1.15 + 0.24 * (ppg_h - 1.3) - 0.14 * (ppg_a - 1.3)
+        st_la = 1.05 + 0.24 * (ppg_a - 1.3) - 0.14 * (ppg_h - 1.3)
+
+    components_h: list[tuple[float, float]] = [(st_lh, 0.50)]
+    components_a: list[tuple[float, float]] = [(st_la, 0.50)]
+
+    # 2. Real last-5-match goals scored/conceded (weight 0.35 when available)
+    l5 = fixture.get("last5_stats") or {}
+    hl5 = l5.get("home")
+    al5 = l5.get("away")
+    if hl5 and al5:
+        l5_lh = 0.55 * float(hl5["gf_avg"]) + 0.45 * float(al5["ga_avg"])
+        l5_la = 0.55 * float(al5["gf_avg"]) + 0.45 * float(hl5["ga_avg"])
+        components_h.append((l5_lh, 0.35))
+        components_a.append((l5_la, 0.35))
+
+    # 3. H2H goal & dominance signal (weight 0.15 when >= 2 H2H games exist)
+    h2h = fixture.get("h2h")
+    if h2h and int(h2h.get("matches_count", 0)) >= 2:
+        avg_total = float(h2h["avg_goals"])
+        total_n = max(1, int(h2h["matches_count"]))
+        dom = (int(h2h["home_wins"]) - int(h2h["away_wins"])) / total_n  # -1..+1
+        h2h_share_h = max(0.32, min(0.68, 0.52 + 0.14 * dom))
+        components_h.append((avg_total * h2h_share_h, 0.15))
+        components_a.append((avg_total * (1.0 - h2h_share_h), 0.15))
+
+    wh_sum = sum(w for _, w in components_h)
+    wa_sum = sum(w for _, w in components_a)
+    base_lh = sum(v * w for v, w in components_h) / wh_sum
+    base_la = sum(v * w for v, w in components_a) / wa_sum
 
     fh = _form_score(fixture.get("home_form") or [])
     fa = _form_score(fixture.get("away_form") or [])
-    form_adj = (fh - fa) * 0.08
+    form_adj = (fh - fa) * 0.06
 
-    lh = (base_lh * 1.10) + form_adj
-    la = (base_la * 0.92) - form_adj
+    # Home advantage multiplier
+    lh = (base_lh * 1.09) + form_adj
+    la = (base_la * 0.93) - form_adj
     return max(0.35, min(3.4, lh)), max(0.30, min(3.1, la))
 
 
@@ -79,7 +122,8 @@ def compute_poisson_markets(lh: float, la: float) -> dict[str, float]:
     norm = 0.0
     for h in range(max_g):
         for a in range(max_g):
-            p = p_h[h] * p_a[a]
+            tau = _dixon_coles_tau(h, a, lh, la, rho=-0.10)
+            p = p_h[h] * p_a[a] * tau
             norm += p
             if h > a:
                 totals["MS 1"] += p
@@ -169,7 +213,6 @@ def _merge_odds_and_blend(
 
     iddaa_map = iddaa_odds or {}
 
-    # Priority 1: Official İddaa, Priority 2: DraftKings/ESPN
     for mkt in ALL_MARKETS:
         if iddaa_map.get(mkt) and float(iddaa_map[mkt]) > 1.01:
             out_odds[mkt] = round(float(iddaa_map[mkt]), 2)
@@ -180,7 +223,6 @@ def _merge_odds_and_blend(
             out_sources[mkt] = "DraftKings (İddaa değil)"
             out_is_iddaa[mkt] = False
 
-    # Use sharpest bookmaker quotes (prefer DraftKings for lower margin, else İddaa) to calibrate probs
     ref_1x2 = {
         k: (espn_odds.get(k) if espn_odds.get(k) else iddaa_map.get(k))
         for k in ("MS 1", "MS X", "MS 2")
@@ -189,9 +231,10 @@ def _merge_odds_and_blend(
         o1, ox, o2 = float(ref_1x2["MS 1"]), float(ref_1x2["MS X"]), float(ref_1x2["MS 2"])
         inv_s = (1.0 / o1) + (1.0 / ox) + (1.0 / o2)
         m1, mx, m2 = (1.0 / o1) / inv_s * 100.0, (1.0 / ox) / inv_s * 100.0, (1.0 / o2) / inv_s * 100.0
-        p1 = 0.55 * m1 + 0.45 * raw_probs["MS 1"]
-        px = 0.55 * mx + 0.45 * raw_probs["MS X"]
-        p2 = 0.55 * m2 + 0.45 * raw_probs["MS 2"]
+        # 52% market / 48% Dixon-Coles+L5+H2H model
+        p1 = 0.52 * m1 + 0.48 * raw_probs["MS 1"]
+        px = 0.52 * mx + 0.48 * raw_probs["MS X"]
+        p2 = 0.52 * m2 + 0.48 * raw_probs["MS 2"]
         s = p1 + px + p2
         blended["MS 1"] = round(p1 / s * 100.0, 1)
         blended["MS X"] = round(px / s * 100.0, 1)
@@ -207,11 +250,10 @@ def _merge_odds_and_blend(
         oo, ou = float(ref_ou["2.5 Üst"]), float(ref_ou["2.5 Alt"])
         inv_ou = (1.0 / oo) + (1.0 / ou)
         mo = (1.0 / oo) / inv_ou * 100.0
-        po = 0.55 * mo + 0.45 * raw_probs["2.5 Üst"]
+        po = 0.52 * mo + 0.48 * raw_probs["2.5 Üst"]
         blended["2.5 Üst"] = round(po, 1)
         blended["2.5 Alt"] = round(100.0 - po, 1)
 
-    # Fill remaining derivatives with Poisson fair reference odds
     margin = 1.05
     for mkt in ALL_MARKETS:
         if mkt not in out_odds:
@@ -243,7 +285,6 @@ def analyze_fixture(
         raw_probs, iddaa_odds, espn_odds
     )
 
-    # Pick single highest-value realistic market across ALL market types
     def _score_market(mkt: str) -> float:
         p = probs[mkt]
         o = market_odds[mkt]
@@ -264,7 +305,6 @@ def analyze_fixture(
     edge_pct = round(((selected_prob / 100.0) * current_odd - 1.0) * 100.0, 1)
     decision = "Değerli" if current_odd >= effective_threshold else "Oynanmaz"
 
-    # Opening vs Current odds movement for selected market (or MS 1 fallback info)
     opening_odd = espn_open.get(selected_market)
     bookie_cur = espn_odds.get(selected_market)
     iddaa_cur = (iddaa_odds or {}).get(selected_market)
@@ -272,12 +312,7 @@ def analyze_fixture(
     trend = "Bulamadım"
     if opening_odd and bookie_cur and float(opening_odd) > 1.01:
         change_pct = round(((float(bookie_cur) - float(opening_odd)) / float(opening_odd)) * 100.0, 1)
-        if change_pct <= -3.0:
-            trend = "Düşüş (Para Girişi)"
-        elif change_pct >= 3.0:
-            trend = "Yükseliş"
-        else:
-            trend = "Stabil"
+        trend = "Düşüş (Para Girişi)" if change_pct <= -3.0 else ("Yükseliş" if change_pct >= 3.0 else "Stabil")
     elif opening_odd and iddaa_cur and float(opening_odd) > 1.01:
         change_pct = round(((float(iddaa_cur) - float(opening_odd)) / float(opening_odd)) * 100.0, 1)
         trend = "Düşüş (Para Girişi)" if change_pct <= -3.0 else ("Yükseliş" if change_pct >= 3.0 else "Stabil")
@@ -290,19 +325,22 @@ def analyze_fixture(
         "trend": trend,
     }
 
-    # Market play distribution (%) using sharpest available 1X2 odds
     play_ref = {
         k: (espn_odds.get(k) or (iddaa_odds or {}).get(k) or 0.0)
         for k in ("MS 1", "MS X", "MS 2")
     }
     play_distribution = _build_play_distribution(probs, play_ref, espn_open)
 
-    # Data gaps (Zero Fabrication)
+    last5_stats = fixture.get("last5_stats")
+    h2h = fixture.get("h2h")
+
     data_gaps: list[str] = []
     if not fixture.get("home_standing") or not fixture.get("away_standing"):
         data_gaps.append("Puan durumu: Bulamadım")
-    if not fixture.get("home_form") or not fixture.get("away_form"):
-        data_gaps.append("Son 5 maç formu: Bulamadım")
+    if not last5_stats:
+        data_gaps.append("Son 5 maç gol istatistiği: Bulamadım")
+    if not h2h:
+        data_gaps.append("H2H geçmiş maçlar: Bulamadım")
     if not opening_odd:
         data_gaps.append("Açılış oranı: Bulamadım")
     if not fixture.get("news_48h"):
@@ -310,20 +348,23 @@ def analyze_fixture(
     if not iddaa_odds:
         data_gaps.append("Resmi İddaa eşleşmesi: Bulamadım (yabancı/tahmini oran kullanıldı)")
 
-    hf = "".join(fixture.get("home_form") or []) or "Bulamadım"
-    af = "".join(fixture.get("away_form") or []) or "Bulamadım"
-    reasoning = (
-        f"xG beklentisi {lh:.2f} - {la:.2f}. Form (Ev: {hf}, Dep: {af}). "
-        f"Çoklu market taramasında {selected_market} için %{selected_prob:.1f} olasılık hesaplandı."
-    )
+    # Rich Turkish reasoning citing real L5 goals, H2H, odds movement
+    parts_txt = [f"Dixon-Coles xG: {lh:.2f} - {la:.2f}."]
+    if last5_stats and last5_stats.get("home") and last5_stats.get("away"):
+        hl5 = last5_stats["home"]
+        al5 = last5_stats["away"]
+        parts_txt.append(f"Son 5 maç gol ort: Ev {hl5['gf_avg']}/{hl5['ga_avg']}, Dep {al5['gf_avg']}/{al5['ga_avg']}.")
+    if h2h:
+        parts_txt.append(f"H2H ({h2h['matches_count']} maç): ort {h2h['avg_goals']} gol, KG %{int(h2h['btts_pct'])}.")
+    parts_txt.append(f"{selected_market} olasılığı %{selected_prob:.1f}.")
     if change_pct is not None:
         sign = "+" if change_pct > 0 else ""
-        reasoning += f" Açılış {opening_odd:.2f} → güncel {bookie_cur or iddaa_cur:.2f} ({sign}{change_pct}%)."
+        parts_txt.append(f"Açılış {opening_odd:.2f} → {bookie_cur or iddaa_cur:.2f} ({sign}{change_pct}%).")
 
     secondary_used = list(fixture.get("secondary_sources_used") or [])
-    engine_label = "İddaa + Poisson + Form" if iddaa_odds else "DraftKings/Poisson + Form"
-    if secondary_used:
-        engine_label += " + 2. Kaynak"
+    engine_label = "İddaa + Dixon-Coles" if iddaa_odds else "DraftKings + Dixon-Coles"
+    if h2h or last5_stats:
+        engine_label += " + L5/H2H"
 
     return {
         "id": fixture["id"],
@@ -347,13 +388,16 @@ def analyze_fixture(
         "home_standing_text": _format_standing_text(fixture.get("home_standing")),
         "away_standing_text": _format_standing_text(fixture.get("away_standing")),
         "expected_goals": {"home": round(lh, 2), "away": round(la, 2)},
+        "last5_stats": last5_stats,
+        "h2h": h2h,
+        "bookmakers": list(fixture.get("bookmakers") or []),
         "news_48h": list(fixture.get("news_48h") or []),
         "injuries_summary": "Haberlerde doğrulanmış kadro/sakatlık başlıklarını inceleyin." if fixture.get("news_48h") else "Bulamadım",
         "secondary_sources_used": secondary_used,
         "odds_movement": odds_movement,
         "play_distribution": play_distribution,
         "analysis_source": engine_label,
-        "reasoning": reasoning,
+        "reasoning": " ".join(parts_txt),
         "data_gaps": data_gaps,
         "all_markets": {
             m: {

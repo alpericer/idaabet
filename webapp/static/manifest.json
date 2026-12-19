@@ -1,7 +1,7 @@
 {
   "name": "Değer Odaklı Maç Analiz",
   "short_name": "Değer Analiz",
-  "description": "Çoklu market değerli oran analizi, 48 saat haber kontrolü ve 3 seviyeli kupon takip uygulaması.",
+  "description": "Dixon-Coles çoklu market değerli oran analizi, H2H, 48 saat haber kontrolü ve cihazlar arası kupon takibi.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -10,9 +10,14 @@
   "theme_color": "#0f1722",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "/icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

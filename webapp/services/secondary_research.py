@@ -10,6 +10,8 @@ from typing import Any
 
 import aiohttp
 
+from .espn_service import _team_match
+
 TR_TZ = timezone(timedelta(hours=3))
 BBC_RSS_URL = "https://feeds.bbci.co.uk/sport/football/rss.xml"
 _BBC_CACHE: tuple[float, list[dict[str, str]]] | None = None
@@ -42,22 +44,21 @@ def _parse_rss_items(xml_text: str, default_source: str, max_age_hours: int = 48
         if not title:
             continue
         pub_raw = (item.findtext("pubDate") or "").strip()
-        if pub_raw:
-            try:
-                pub_dt = email.utils.parsedate_to_datetime(pub_raw)
-                if pub_dt.tzinfo is None:
-                    pub_dt = pub_dt.replace(tzinfo=timezone.utc)
-                pub_dt_utc = pub_dt.astimezone(timezone.utc)
-                if pub_dt_utc < cutoff or pub_dt_utc > now_utc + timedelta(hours=3):
-                    continue
-                date_tr = pub_dt_utc.astimezone(TR_TZ).strftime("%d.%m.%Y %H:%M")
-            except Exception:
+        if not pub_raw:
+            continue
+        try:
+            pub_dt = email.utils.parsedate_to_datetime(pub_raw)
+            if pub_dt.tzinfo is None:
+                pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+            pub_dt_utc = pub_dt.astimezone(timezone.utc)
+            if pub_dt_utc < cutoff or pub_dt_utc > now_utc + timedelta(hours=3):
                 continue
-        else:
+            date_tr = pub_dt_utc.astimezone(TR_TZ).strftime("%d.%m.%Y %H:%M")
+        except Exception:
             continue
 
         src_el = item.find("source")
-        src_name = (src_el.text.strip() if src_el is not None and src_el.text else default_source)
+        src_name = src_el.text.strip() if src_el is not None and src_el.text else default_source
         desc = (item.findtext("description") or "").strip()
         link = (item.findtext("link") or "").strip()
         out.append(
@@ -78,7 +79,7 @@ async def _fetch_bbc_news(session: aiohttp.ClientSession) -> list[dict[str, str]
     if _BBC_CACHE and (now - _BBC_CACHE[0]) < BBC_TTL:
         return _BBC_CACHE[1]
     try:
-        async with session.get(BBC_RSS_URL, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+        async with session.get(BBC_RSS_URL, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status != 200:
                 return []
             xml_text = await resp.text()
@@ -89,35 +90,55 @@ async def _fetch_bbc_news(session: aiohttp.ClientSession) -> list[dict[str, str]
     return items
 
 
-async def _fetch_google_news_tr(
-    session: aiohttp.ClientSession, home_team: str, away_team: str
+async def _fetch_google_news_rss(
+    session: aiohttp.ClientSession,
+    home_team: str,
+    away_team: str,
+    lang: str = "tr",
 ) -> list[dict[str, str]]:
-    query = f"{home_team} {away_team} sakat OR kadro OR mac"
-    url = (
-        "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote(query)}&hl=tr&gl=TR&ceid=TR:tr"
-    )
+    if lang == "tr":
+        query = f"{home_team} {away_team} sakat OR cezalı OR kadro OR ilk 11"
+        url = (
+            "https://news.google.com/rss/search?"
+            f"q={urllib.parse.quote(query)}&hl=tr&gl=TR&ceid=TR:tr"
+        )
+        default_src = "Google Haberler TR"
+        pri_label = "2. Öncelikli Kaynak: Google Haberler TR"
+    else:
+        query = f"{home_team} {away_team} injury OR lineup OR team news"
+        url = (
+            "https://news.google.com/rss/search?"
+            f"q={urllib.parse.quote(query)}&hl=en&gl=US&ceid=US:en"
+        )
+        default_src = "Google News EN"
+        pri_label = "2. Öncelikli Kaynak: Google News EN"
+
     try:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status != 200:
                 return []
             xml_text = await resp.text()
     except Exception:
         return []
 
-    items = _parse_rss_items(xml_text, "Google Haberler TR")
+    items = _parse_rss_items(xml_text, default_src)
     tokens = _team_tokens(home_team) + _team_tokens(away_team)
     filtered = []
+    seen = set()
     for it in items:
         hay = f"{it['title']} {it.get('description', '')}".lower()
         if any(t in hay for t in tokens):
+            clean_title = it["title"].split(" - ")[0].strip() if " - " in it["title"] else it["title"]
+            if clean_title in seen:
+                continue
+            seen.add(clean_title)
             filtered.append(
                 {
-                    "title": it["title"].split(" - ")[0].strip() if " - " in it["title"] else it["title"],
+                    "title": clean_title,
                     "source": it["source"],
                     "date": it["date"],
                     "url": it["url"],
-                    "priority_source": "2. Öncelikli Kaynak: Google Haberler TR",
+                    "priority_source": pri_label,
                 }
             )
         if len(filtered) >= 3:
@@ -130,7 +151,7 @@ async def _fetch_espn_summary(
 ) -> dict[str, Any]:
     url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league_code}/summary?event={event_id}"
     try:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status != 200:
                 return {}
             return await resp.json()
@@ -146,7 +167,7 @@ async def _fetch_espn_core_odds(
         f"{league_code}/events/{event_id}/competitions/{event_id}/odds"
     )
     try:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status != 200:
                 return {}
             return await resp.json()
@@ -168,42 +189,199 @@ def _extract_core_decimal(obj: Any, *keys: str) -> float | None:
         return None
 
 
-def _extract_form_from_summary(summary: dict[str, Any], home_team: str, away_team: str) -> tuple[list[str], list[str]]:
+def _parse_single_team_l5(block: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
     res_map = {"W": "G", "D": "B", "L": "M"}
+    team_id = str((block.get("team") or {}).get("id") or "")
+    events = block.get("events") or []
+    form_seq: list[str] = []
+    gf_list: list[int] = []
+    ga_list: list[int] = []
+    over25_hits = 0
+    btts_hits = 0
+    match_lines: list[str] = []
+
+    for e in events[:5]:
+        gr = str(e.get("gameResult") or "").upper()
+        tr_res = res_map.get(gr, "")
+        if tr_res:
+            form_seq.append(tr_res)
+
+        try:
+            hs = int(float(e.get("homeTeamScore")))
+            as_ = int(float(e.get("awayTeamScore")))
+        except (TypeError, ValueError):
+            continue
+
+        is_home = str(e.get("homeTeamId") or "") == team_id or str(e.get("atVs") or "").lower() == "vs"
+        gf, ga = (hs, as_) if is_home else (as_, hs)
+        gf_list.append(gf)
+        ga_list.append(ga)
+        if gf + ga >= 3:
+            over25_hits += 1
+        if gf >= 1 and ga >= 1:
+            btts_hits += 1
+
+        opp = str((e.get("opponent") or {}).get("displayName") or "Rakip")
+        prefix = "vs" if is_home else "@"
+        res_tag = f" ({tr_res})" if tr_res else ""
+        match_lines.append(f"{prefix} {opp} {gf}-{ga}{res_tag}")
+
+    if not gf_list:
+        return form_seq, None
+
+    n = len(gf_list)
+    stats = {
+        "matches_count": n,
+        "gf_avg": round(sum(gf_list) / n, 2),
+        "ga_avg": round(sum(ga_list) / n, 2),
+        "over25_pct": round((over25_hits / n) * 100.0, 0),
+        "btts_pct": round((btts_hits / n) * 100.0, 0),
+        "matches": match_lines,
+    }
+    return form_seq, stats
+
+
+def _parse_last_five_from_summary(
+    summary: dict[str, Any], home_team: str, away_team: str
+) -> tuple[list[str], list[str], dict[str, Any] | None, dict[str, Any] | None]:
     h_form: list[str] = []
     a_form: list[str] = []
+    h_stats: dict[str, Any] | None = None
+    a_stats: dict[str, Any] | None = None
+
     for block in summary.get("lastFiveGames") or []:
-        tname = str(((block.get("team") or {}).get("displayName")) or "").lower()
-        evs = block.get("events") or []
-        seq = []
-        for e in evs[:5]:
-            gr = str(e.get("gameResult") or "").upper()
-            if gr in res_map:
-                seq.append(res_map[gr])
-        if seq:
-            if home_team.lower()[:5] in tname:
-                h_form = seq
-            elif away_team.lower()[:5] in tname:
-                a_form = seq
-    return h_form, a_form
+        tname = str((block.get("team") or {}).get("displayName") or "")
+        seq, st = _parse_single_team_l5(block)
+        if _team_match(tname, home_team):
+            h_form = seq
+            h_stats = st
+        elif _team_match(tname, away_team):
+            a_form = seq
+            a_stats = st
+    return h_form, a_form, h_stats, a_stats
 
 
-def _needs_secondary(fx: dict[str, Any]) -> bool:
-    missing_news = not fx.get("news_48h")
-    missing_form = not fx.get("home_form") or not fx.get("away_form")
-    missing_open = not any((fx.get("espn_open_odds") or {}).values())
-    missing_standing = not fx.get("home_standing") or not fx.get("away_standing")
-    return missing_news or missing_form or missing_open or missing_standing
+def _parse_h2h_from_summary(
+    summary: dict[str, Any], home_team: str, away_team: str
+) -> dict[str, Any] | None:
+    series_list = summary.get("seasonseries") or []
+    h2h_block = next(
+        (s for s in series_list if "head" in str(s.get("type", "")).lower()),
+        series_list[0] if series_list else None,
+    )
+    if not isinstance(h2h_block, dict):
+        return None
+
+    events = h2h_block.get("events") or []
+    matches: list[dict[str, Any]] = []
+    goal_totals: list[int] = []
+    over25_hits = 0
+    btts_hits = 0
+    home_wins = 0
+    draws = 0
+    away_wins = 0
+
+    for ev in events[:5]:
+        comps = ev.get("competitors") or []
+        if len(comps) < 2:
+            continue
+        c_home = next((c for c in comps if c.get("homeAway") == "home"), comps[0])
+        c_away = next((c for c in comps if c.get("homeAway") == "away"), comps[1])
+        try:
+            sh = int(float(c_home.get("score")))
+            sa = int(float(c_away.get("score")))
+        except (TypeError, ValueError):
+            continue
+
+        hn = str((c_home.get("team") or {}).get("displayName") or "Ev")
+        an = str((c_away.get("team") or {}).get("displayName") or "Dep")
+        date_raw = str(ev.get("date") or "")[:10]
+
+        goal_totals.append(sh + sa)
+        if sh + sa >= 3:
+            over25_hits += 1
+        if sh >= 1 and sa >= 1:
+            btts_hits += 1
+
+        if sh == sa:
+            draws += 1
+        else:
+            winner_name = hn if sh > sa else an
+            if _team_match(winner_name, home_team):
+                home_wins += 1
+            elif _team_match(winner_name, away_team):
+                away_wins += 1
+
+        matches.append(
+            {
+                "date": date_raw,
+                "home": hn,
+                "away": an,
+                "score": f"{sh}-{sa}",
+            }
+        )
+
+    if not matches:
+        return None
+
+    n = len(matches)
+    return {
+        "matches_count": n,
+        "home_wins": home_wins,
+        "draws": draws,
+        "away_wins": away_wins,
+        "avg_goals": round(sum(goal_totals) / n, 2),
+        "over25_pct": round((over25_hits / n) * 100.0, 0),
+        "btts_pct": round((btts_hits / n) * 100.0, 0),
+        "matches": matches,
+        "summary": f"{home_team} {home_wins}G • {draws}B • {away_wins}G {away_team}",
+    }
+
+
+def _parse_summary_news_48h(summary: dict[str, Any]) -> list[dict[str, str]]:
+    news_obj = summary.get("news")
+    articles = news_obj.get("articles") if isinstance(news_obj, dict) else (news_obj if isinstance(news_obj, list) else [])
+    if not articles:
+        return []
+    now_utc = datetime.now(timezone.utc)
+    cutoff = now_utc - timedelta(hours=48)
+    out: list[dict[str, str]] = []
+    for art in articles:
+        if not isinstance(art, dict):
+            continue
+        pub_raw = str(art.get("published") or "").strip()
+        if not pub_raw:
+            continue
+        try:
+            pub_dt = datetime.fromisoformat(pub_raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if pub_dt < cutoff or pub_dt > now_utc + timedelta(hours=2):
+            continue
+        headline = str(art.get("headline") or "").strip()
+        if not headline:
+            continue
+        out.append(
+            {
+                "title": headline,
+                "source": "ESPN Maç Özeti",
+                "date": pub_dt.astimezone(TR_TZ).strftime("%d.%m.%Y %H:%M"),
+                "url": "",
+                "priority_source": "2. Öncelikli Kaynak: ESPN Maç Özeti",
+            }
+        )
+        if len(out) >= 3:
+            break
+    return out
 
 
 async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
-    """For any fixture with missing data, automatically query 2nd-priority sources."""
-    targets = [fx for fx in fixtures if _needs_secondary(fx)][:12]
-    if not targets:
+    """Deep research across ALL fixtures: L5 real goal stats, H2H history, Core Odds & 48h news."""
+    if not fixtures:
         return 0
 
-    sem = asyncio.Semaphore(5)
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; DegerAnaliz/4.0)"}
+    sem = asyncio.Semaphore(6)
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; DegerAnaliz/6.0)"}
 
     async with aiohttp.ClientSession(headers=headers) as session:
         bbc_articles = await _fetch_bbc_news(session)
@@ -211,49 +389,37 @@ async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
         async def _enrich_one(fx: dict[str, Any]) -> bool:
             async with sem:
                 used: list[str] = []
-                # 1. Secondary news: Google Haberler TR RSS + BBC Sport RSS
-                if not fx.get("news_48h"):
-                    g_news = await _fetch_google_news_tr(session, fx["home_team"], fx["away_team"])
-                    if g_news:
-                        fx.setdefault("news_48h", []).extend(g_news)
-                        used.append(f"2. Öncelikli Kaynak: Google Haberler TR ({len(g_news)} haber)")
 
-                    toks = _team_tokens(fx["home_team"]) + _team_tokens(fx["away_team"])
-                    bbc_hits = []
-                    for art in bbc_articles:
-                        hay = f"{art['title']} {art.get('description', '')}".lower()
-                        if any(t in hay for t in toks):
-                            bbc_hits.append(
-                                {
-                                    "title": art["title"],
-                                    "source": "BBC Sport",
-                                    "date": art["date"],
-                                    "url": art["url"],
-                                    "priority_source": "2. Öncelikli Kaynak: BBC Sport RSS",
-                                }
-                            )
-                        if len(bbc_hits) >= 2:
-                            break
-                    if bbc_hits:
-                        fx.setdefault("news_48h", []).extend(bbc_hits)
-                        used.append(f"2. Öncelikli Kaynak: BBC Sport RSS ({len(bbc_hits)} haber)")
+                # 1. ESPN Match Summary for EVERY match (L5 goal averages, H2H & 48h news)
+                summary = await _fetch_espn_summary(session, fx["league_code"], fx["id"])
+                if summary:
+                    hf, af, h_l5, a_l5 = _parse_last_five_from_summary(summary, fx["home_team"], fx["away_team"])
+                    if h_l5 or a_l5:
+                        fx["last5_stats"] = {"home": h_l5, "away": a_l5}
+                        used.append("2. Öncelikli Kaynak: ESPN Maç Özeti (Son 5 maç gol/KG/Üst)")
+                    if not fx.get("home_form") and hf:
+                        fx["home_form"] = hf
+                    if not fx.get("away_form") and af:
+                        fx["away_form"] = af
 
-                # 2. Secondary form & summary via ESPN Match Summary
-                if not fx.get("home_form") or not fx.get("away_form"):
-                    summary = await _fetch_espn_summary(session, fx["league_code"], fx["id"])
-                    if summary:
-                        hf, af = _extract_form_from_summary(summary, fx["home_team"], fx["away_team"])
-                        recovered = False
-                        if not fx.get("home_form") and hf:
-                            fx["home_form"] = hf
-                            recovered = True
-                        if not fx.get("away_form") and af:
-                            fx["away_form"] = af
-                            recovered = True
-                        if recovered:
-                            used.append("2. Öncelikli Kaynak: ESPN Maç Özeti (Son 5 maç formu)")
+                    h2h = _parse_h2h_from_summary(summary, fx["home_team"], fx["away_team"])
+                    if h2h:
+                        fx["h2h"] = h2h
+                        used.append(f"2. Öncelikli Kaynak: ESPN H2H ({h2h['matches_count']} geçmiş maç)")
 
-                # 3. Secondary opening odds via ESPN Core Odds
+                    sum_news = _parse_summary_news_48h(summary)
+                    if sum_news:
+                        existing_titles = {n["title"] for n in (fx.get("news_48h") or [])}
+                        added = 0
+                        for sn in sum_news:
+                            if sn["title"] not in existing_titles:
+                                fx.setdefault("news_48h", []).append(sn)
+                                existing_titles.add(sn["title"])
+                                added += 1
+                        if added:
+                            used.append(f"2. Öncelikli Kaynak: ESPN Maç Haberleri ({added} haber)")
+
+                # 2. ESPN Core Odds if opening odds missing/incomplete
                 if not any((fx.get("espn_open_odds") or {}).values()):
                     core = await _fetch_espn_core_odds(session, fx["league_code"], fx["id"])
                     items = core.get("items") or []
@@ -261,6 +427,11 @@ async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
                         dk = items[0]
                         open_map = fx.setdefault("espn_open_odds", {})
                         cur_map = fx.setdefault("espn_odds", {})
+
+                        providers = [str((it.get("provider") or {}).get("name") or "") for it in items if isinstance(it, dict)]
+                        providers = [p for p in providers if p]
+                        if providers:
+                            fx["bookmakers"] = providers
 
                         o1 = _extract_core_decimal(dk, "homeTeamOdds", "open", "moneyLine", "decimal")
                         ox = _extract_core_decimal(dk, "open", "draw", "decimal")
@@ -285,9 +456,43 @@ async def run_secondary_research(fixtures: list[dict[str, Any]]) -> int:
                         if got_any:
                             used.append("2. Öncelikli Kaynak: ESPN Core Odds (Açılış oranları)")
 
+                # 3. 48h News & Injuries (Google Haberler TR -> Google News EN -> BBC Sport RSS)
+                if not fx.get("news_48h"):
+                    g_tr = await _fetch_google_news_rss(session, fx["home_team"], fx["away_team"], lang="tr")
+                    if g_tr:
+                        fx.setdefault("news_48h", []).extend(g_tr)
+                        used.append(f"2. Öncelikli Kaynak: Google Haberler TR ({len(g_tr)} haber)")
+
+                if not fx.get("news_48h") and fx.get("league_code") != "tur.1":
+                    g_en = await _fetch_google_news_rss(session, fx["home_team"], fx["away_team"], lang="en")
+                    if g_en:
+                        fx.setdefault("news_48h", []).extend(g_en)
+                        used.append(f"2. Öncelikli Kaynak: Google News EN ({len(g_en)} haber)")
+
+                if not fx.get("news_48h"):
+                    toks = _team_tokens(fx["home_team"]) + _team_tokens(fx["away_team"])
+                    bbc_hits = []
+                    for art in bbc_articles:
+                        hay = f"{art['title']} {art.get('description', '')}".lower()
+                        if any(t in hay for t in toks):
+                            bbc_hits.append(
+                                {
+                                    "title": art["title"],
+                                    "source": "BBC Sport",
+                                    "date": art["date"],
+                                    "url": art["url"],
+                                    "priority_source": "2. Öncelikli Kaynak: BBC Sport RSS",
+                                }
+                            )
+                        if len(bbc_hits) >= 2:
+                            break
+                    if bbc_hits:
+                        fx.setdefault("news_48h", []).extend(bbc_hits)
+                        used.append(f"2. Öncelikli Kaynak: BBC Sport RSS ({len(bbc_hits)} haber)")
+
                 fx["secondary_sources_used"] = used
                 return bool(used)
 
-        results = await asyncio.gather(*[_enrich_one(fx) for fx in targets])
+        results = await asyncio.gather(*[_enrich_one(fx) for fx in fixtures])
 
     return sum(1 for r in results if r)

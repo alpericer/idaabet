@@ -1,4 +1,4 @@
-import { buildThreeTierCoupons, evaluateMatchValue } from "./math_engine.js?v=5";
+import { buildThreeTierCoupons, evaluateMatchValue } from "./math_engine.js?v=6";
 import {
   exportBackupJson,
   importBackupJson,
@@ -12,7 +12,7 @@ import {
   saveGuestEliminated,
   saveLastAnalysis,
   savePrefs,
-} from "./storage.js?v=5";
+} from "./storage.js?v=6";
 import {
   couponSignature,
   esc,
@@ -25,7 +25,7 @@ import {
   renderSimpleCouponCards,
   renderTrackingPanel,
   renderTransparencySummary,
-} from "./ui.js?v=5";
+} from "./ui.js?v=6";
 
 const AVATAR_EMOJIS = ["⚽", "🔥", "🏆", "🦁", "🦅", "💛", "💙", "❤️", "🎯", "📈", "👑", "⚡"];
 const AVATAR_COLORS = ["#f5c518", "#22c55e", "#38bdf8", "#ef4444", "#a855f7", "#f97316", "#ec4899", "#14b8a6"];
@@ -40,8 +40,10 @@ const state = {
   selectedDay: "today",
   activeMode: loadPrefs().defaultMode || "live",
   expandedIds: new Set(),
+  customSelectedIds: new Set(),
   savingLevels: new Set(),
   authMode: "login",
+  dbInfo: null,
   editEmoji: "⚽",
   editColor: "#f5c518",
   editBanner: "gold",
@@ -66,6 +68,14 @@ const els = {
   kpiIddaa: document.getElementById("kpiIddaa"),
   kpiSecondary: document.getElementById("kpiSecondary"),
   comparisonTable: document.getElementById("comparisonTable"),
+  customCouponBar: document.getElementById("customCouponBar"),
+  ccbCount: document.getElementById("ccbCount"),
+  ccbOdd: document.getElementById("ccbOdd"),
+  ccbProb: document.getElementById("ccbProb"),
+  ccbTitleInput: document.getElementById("ccbTitleInput"),
+  ccbClearBtn: document.getElementById("ccbClearBtn"),
+  ccbSaveBtn: document.getElementById("ccbSaveBtn"),
+  dbStatusBadge: document.getElementById("dbStatusBadge"),
   couponsGrid: document.getElementById("couponsGrid"),
   transparencyList: document.getElementById("transparencyList"),
 
@@ -223,8 +233,54 @@ function renderPickers() {
   });
 }
 
+function renderCustomCouponBar() {
+  const matches = (state.analysis?.matches || []).filter((m) => state.customSelectedIds.has(m.id));
+  if (!matches.length) {
+    els.customCouponBar.classList.add("hidden");
+    return;
+  }
+  let odd = 1;
+  let prob = 1;
+  matches.forEach((m) => {
+    odd *= Number(m.current_odd) || 1;
+    prob *= (Number(m.probability) || 50) / 100;
+  });
+  els.ccbCount.textContent = String(matches.length);
+  els.ccbOdd.textContent = odd.toFixed(2);
+  els.ccbProb.textContent = `%${(prob * 100).toFixed(1)}`;
+  els.customCouponBar.classList.remove("hidden");
+}
+
+function renderDbBadge() {
+  if (!els.dbStatusBadge) return;
+  if (state.dbInfo?.persistent_cloud) {
+    els.dbStatusBadge.textContent = "Bulut PostgreSQL Aktif ✓ (PC ↔ Telefon)";
+    els.dbStatusBadge.className = "db-badge cloud";
+  } else {
+    els.dbStatusBadge.textContent = "Yerel SQLite (Bulut için DATABASE_URL ekle)";
+    els.dbStatusBadge.className = "db-badge local";
+  }
+}
+
+async function syncStateToServer() {
+  if (!state.user || !state.token) return;
+  try {
+    await fetch("/api/my/state", {
+      method: "PUT",
+      headers: authHeaders(),
+      body: JSON.stringify({
+        safety_margin: Number(state.prefs.safetyMargin) || 0,
+        last_analysis: state.analysis || null,
+      }),
+    });
+  } catch {
+    // non-fatal background sync
+  }
+}
+
 function renderAll() {
   renderHeaderUser(els.headerUserBtn, state.user);
+  renderDbBadge();
   els.navTrackedCount.textContent = String(state.coupons.length);
 
   els.modeBtns.forEach((b) => b.classList.toggle("active", b.dataset.mode === state.activeMode));
@@ -239,13 +295,20 @@ function renderAll() {
     onToggleDetail(id) {
       if (state.expandedIds.has(id)) state.expandedIds.delete(id);
       else state.expandedIds.add(id);
-      renderComparisonTable(matches, state.prefs.safetyMargin, state.expandedIds, els.comparisonTable, cmpCallbacks);
+      renderComparisonTable(matches, state.prefs.safetyMargin, state.expandedIds, state.customSelectedIds, els.comparisonTable, cmpCallbacks);
+    },
+    onToggleCustomPick(id) {
+      if (state.customSelectedIds.has(id)) state.customSelectedIds.delete(id);
+      else state.customSelectedIds.add(id);
+      renderComparisonTable(matches, state.prefs.safetyMargin, state.expandedIds, state.customSelectedIds, els.comparisonTable, cmpCallbacks);
+      renderCustomCouponBar();
     },
     onManualOddChange(matchId, newOdd) {
       handleManualOddChange(matchId, newOdd);
     },
   };
-  renderComparisonTable(matches, state.prefs.safetyMargin, state.expandedIds, els.comparisonTable, cmpCallbacks);
+  renderComparisonTable(matches, state.prefs.safetyMargin, state.expandedIds, state.customSelectedIds, els.comparisonTable, cmpCallbacks);
+  renderCustomCouponBar();
   renderCouponsGrid(coupons, els.couponsGrid, Boolean(state.user), getSavedSignatures(), state.savingLevels, getCouponCallbacks());
   renderTransparencySummary(state.analysis?.transparency_summary || [], els.transparencyList);
 
@@ -478,7 +541,7 @@ async function handleSaveCoupon(level) {
 async function runAnalyze() {
   els.startBtn.disabled = true;
   const orig = els.startBtn.textContent;
-  els.startBtn.textContent = state.activeMode === "live" ? "Araştırılıyor..." : "Yükleniyor...";
+  els.startBtn.textContent = state.activeMode === "live" ? "Derin araştırma (İddaa + H2H + 48s Haber)..." : "Yükleniyor...";
 
   try {
     const res = await fetch("/api/analyze", {
@@ -496,8 +559,10 @@ async function runAnalyze() {
 
     state.analysis = data;
     state.expandedIds.clear();
+    state.customSelectedIds.clear();
     saveLastAnalysis(data);
     renderAll();
+    syncStateToServer();
     notify(
       `${data.total_matches} maç analiz edildi (${data.iddaa_matched_count} İddaa Resmi • ${data.secondary_research_count} maçta 2. Kaynak çalıştı).`,
       "success"
@@ -608,12 +673,24 @@ async function loadMeData() {
     }
     const meData = await res.json();
     state.user = meData.user;
-    const [cRes, eRes] = await Promise.all([
+    const [cRes, eRes, sRes] = await Promise.all([
       fetch("/api/my/coupons", { headers: authHeaders() }),
       fetch("/api/my/eliminated", { headers: authHeaders() }),
+      fetch("/api/my/state", { headers: authHeaders() }),
     ]);
     if (cRes.ok) state.coupons = (await cRes.json()).coupons || [];
     if (eRes.ok) state.eliminated = (await eRes.json()).items || [];
+    if (sRes.ok) {
+      const stData = await sRes.json();
+      if (stData.safety_margin in { 0: 1, 5: 1, 10: 1 }) {
+        state.prefs.safetyMargin = Number(stData.safety_margin);
+        savePrefs(state.prefs);
+      }
+      if (stData.last_analysis) {
+        state.analysis = stData.last_analysis;
+        saveLastAnalysis(stData.last_analysis);
+      }
+    }
   } catch {
     // keep current state
   }
@@ -686,6 +763,74 @@ els.modeBtns.forEach((btn) => {
 els.startBtn.addEventListener("click", runAnalyze);
 els.statusBtn.addEventListener("click", runStatusCheck);
 els.statusCheckBtn2.addEventListener("click", runStatusCheck);
+els.ccbClearBtn.addEventListener("click", () => {
+  state.customSelectedIds.clear();
+  renderAll();
+});
+els.ccbSaveBtn.addEventListener("click", async () => {
+  const picked = (state.analysis?.matches || []).filter((m) => state.customSelectedIds.has(m.id));
+  if (!picked.length) return;
+  let totalOdd = 1;
+  let winProb = 1;
+  const items = picked.map((m) => {
+    totalOdd *= Number(m.current_odd) || 1;
+    winProb *= (Number(m.probability) || 50) / 100;
+    return {
+      match_id: m.id,
+      league_code: m.league_code,
+      league_short: m.league_short,
+      date: m.date,
+      iso_date: m.iso_date,
+      time: m.time,
+      home_team: m.home_team,
+      away_team: m.away_team,
+      market: m.selection,
+      probability: m.probability,
+      alt_sinir: m.alt_sinir,
+      odd: Number(m.current_odd),
+      odd_source: m.odd_source,
+      is_demo: Boolean(m.is_demo),
+      status: "Beklemede",
+      score_text: "",
+    };
+  });
+  const title = (els.ccbTitleInput.value || "").trim() || `Özel Kupon (${items.length} Maç)`;
+  const customCoupon = {
+    saved_id: `cpn-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    title,
+    level: "mid",
+    total_odd: Number(totalOdd.toFixed(2)),
+    win_probability: Number((winProb * 100).toFixed(1)),
+    is_demo: Boolean(state.analysis?.mode === "demo"),
+    is_public: true,
+    saved_at: new Date().toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" }),
+    matches: items,
+  };
+  try {
+    if (state.user) {
+      const res = await fetch("/api/my/coupons", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ coupon: customCoupon, is_public: true }),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || "Kupon kaydedilemedi.");
+      if (!d.already_saved) state.coupons.unshift(d.coupon);
+      if (d.user) state.user = d.user;
+    } else {
+      state.coupons.unshift(customCoupon);
+      saveGuestCoupons(state.coupons);
+    }
+    state.customSelectedIds.clear();
+    els.ccbTitleInput.value = "";
+    renderAll();
+    notify(`"${title}" kaydedildi!`, "success", state.user ? "Profilde Gör" : "Takipte Gör", () =>
+      switchTab(state.user ? "profile" : "tracking")
+    );
+  } catch (err) {
+    notify(err.message, "error");
+  }
+});
 els.refreshCommunityBtn.addEventListener("click", loadCommunity);
 els.closeModalBtn.addEventListener("click", () => els.publicProfileModal.classList.add("hidden"));
 els.publicProfileModal.addEventListener("click", (e) => {
@@ -787,6 +932,7 @@ els.marginBtns.forEach((btn) => {
       saveLastAnalysis(state.analysis);
     }
     renderAll();
+    syncStateToServer();
     notify(`Güvenlik payı %${val} olarak güncellendi.`, "info");
   });
 });
@@ -840,6 +986,12 @@ if ("serviceWorker" in navigator) {
 
 // Boot
 (async () => {
+  try {
+    const hr = await fetch("/api/health");
+    if (hr.ok) state.dbInfo = (await hr.json()).db || null;
+  } catch {
+    // ignore
+  }
   await loadMeData();
   renderAll();
   handleHashRoute();

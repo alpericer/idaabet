@@ -17,10 +17,29 @@ TR_TZ = timezone(timedelta(hours=3))
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DB_PATH = Path(os.environ.get("DB_PATH", str(DATA_DIR / "app.db")))
 
+RAW_DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if RAW_DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = RAW_DATABASE_URL.replace("postgres://", "postgresql://", 1)
+else:
+    DATABASE_URL = RAW_DATABASE_URL
+
+USE_POSTGRES = DATABASE_URL.startswith("postgresql://")
+
+if USE_POSTGRES:
+    import psycopg
+    from psycopg.rows import dict_row
+
 USERNAME_RE = re.compile(r"^[a-z0-9_]{3,24}$")
 ALLOWED_BANNERS = {"gold", "emerald", "ocean", "crimson", "violet", "midnight"}
 ALLOWED_COLORS = {"#f5c518", "#22c55e", "#38bdf8", "#ef4444", "#a855f7", "#f97316", "#ec4899", "#14b8a6"}
 ALLOWED_EMOJIS = {"⚽", "🔥", "🏆", "🦁", "🦅", "💛", "💙", "❤️", "🎯", "📈", "👑", "⚡"}
+
+
+def get_db_backend_info() -> dict[str, Any]:
+    return {
+        "engine": "postgresql" if USE_POSTGRES else "sqlite",
+        "persistent_cloud": bool(USE_POSTGRES),
+    }
 
 
 def _now_str() -> str:
@@ -31,80 +50,125 @@ def _now_iso() -> str:
     return datetime.now(TR_TZ).isoformat()
 
 
+def _q(sql: str) -> str:
+    """Translate '?' placeholders to '%s' for PostgreSQL."""
+    return sql.replace("?", "%s") if USE_POSTGRES else sql
+
+
 @contextmanager
 def _conn():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(DB_PATH))
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA foreign_keys = ON;")
-    try:
-        yield con
-        con.commit()
-    finally:
-        con.close()
+    if USE_POSTGRES:
+        connect_kwargs: dict[str, Any] = {"row_factory": dict_row}
+        if "localhost" not in DATABASE_URL and "127.0.0.1" not in DATABASE_URL and "sslmode=" not in DATABASE_URL:
+            connect_kwargs["sslmode"] = "require"
+        con = psycopg.connect(DATABASE_URL, **connect_kwargs)
+        try:
+            yield con
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+    else:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(DB_PATH))
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON;")
+        try:
+            yield con
+            con.commit()
+        finally:
+            con.close()
+
+
+def _exec(con: Any, sql: str, params: tuple[Any, ...] = ()) -> Any:
+    cur = con.execute(_q(sql), params)
+    return cur
+
+
+def _fetchone(con: Any, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+    row = con.execute(_q(sql), params).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _fetchall(con: Any, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    rows = con.execute(_q(sql), params).fetchall()
+    return [dict(r) for r in rows]
 
 
 def init_db() -> None:
-    with _conn() as con:
-        con.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                display_name TEXT NOT NULL,
-                password_hash TEXT NOT NULL,
-                password_salt TEXT NOT NULL,
-                bio TEXT DEFAULT '',
-                favorite_team TEXT DEFAULT '',
-                avatar_emoji TEXT DEFAULT '⚽',
-                avatar_color TEXT DEFAULT '#f5c518',
-                banner_theme TEXT DEFAULT 'gold',
-                is_public INTEGER DEFAULT 1,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS sessions (
-                token TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS shared_coupons (
-                id TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                title TEXT NOT NULL,
-                level TEXT NOT NULL,
-                total_odd REAL NOT NULL,
-                win_probability REAL NOT NULL,
-                is_public INTEGER DEFAULT 1,
-                is_demo INTEGER DEFAULT 0,
-                matches_json TEXT NOT NULL,
-                saved_at TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS user_eliminated (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                match_id TEXT NOT NULL,
-                league_code TEXT DEFAULT '',
-                iso_date TEXT DEFAULT '',
-                home_team TEXT NOT NULL,
-                away_team TEXT NOT NULL,
-                market TEXT NOT NULL,
-                odd REAL NOT NULL,
-                alt_sinir REAL NOT NULL,
-                is_demo INTEGER DEFAULT 0,
-                status TEXT DEFAULT 'Beklemede',
-                score_text TEXT DEFAULT '',
-                created_at TEXT NOT NULL,
-                UNIQUE(user_id, match_id, market),
-                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-            """
+    id_col = "SERIAL PRIMARY KEY" if USE_POSTGRES else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    stmts = [
+        f"""
+        CREATE TABLE IF NOT EXISTS users (
+            id {id_col},
+            username TEXT UNIQUE NOT NULL,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            password_salt TEXT NOT NULL,
+            bio TEXT DEFAULT '',
+            favorite_team TEXT DEFAULT '',
+            avatar_emoji TEXT DEFAULT '⚽',
+            avatar_color TEXT DEFAULT '#f5c518',
+            banner_theme TEXT DEFAULT 'gold',
+            is_public INTEGER DEFAULT 1,
+            created_at TEXT NOT NULL
         )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS shared_coupons (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            level TEXT NOT NULL,
+            total_odd REAL NOT NULL,
+            win_probability REAL NOT NULL,
+            is_public INTEGER DEFAULT 1,
+            is_demo INTEGER DEFAULT 0,
+            matches_json TEXT NOT NULL,
+            saved_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS user_eliminated (
+            id {id_col},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            match_id TEXT NOT NULL,
+            league_code TEXT DEFAULT '',
+            iso_date TEXT DEFAULT '',
+            home_team TEXT NOT NULL,
+            away_team TEXT NOT NULL,
+            market TEXT NOT NULL,
+            odd REAL NOT NULL,
+            alt_sinir REAL NOT NULL,
+            is_demo INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'Beklemede',
+            score_text TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(user_id, match_id, market)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS user_state (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            safety_margin INTEGER DEFAULT 0,
+            last_analysis_json TEXT,
+            updated_at TEXT NOT NULL
+        )
+        """,
+    ]
+    with _conn() as con:
+        for stmt in stmts:
+            con.execute(stmt)
 
 
 def _hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
@@ -130,8 +194,8 @@ def _derive_coupon_overall(matches: list[dict[str, Any]]) -> str:
     return "Beklemede"
 
 
-def _compute_user_stats(con: sqlite3.Connection, user_id: int) -> dict[str, Any]:
-    rows = con.execute("SELECT matches_json FROM shared_coupons WHERE user_id = ?", (user_id,)).fetchall()
+def _compute_user_stats(con: Any, user_id: int) -> dict[str, Any]:
+    rows = _fetchall(con, "SELECT matches_json FROM shared_coupons WHERE user_id = ?", (user_id,))
     total_coupons = len(rows)
     won_coupons = 0
     lost_coupons = 0
@@ -163,7 +227,7 @@ def _compute_user_stats(con: sqlite3.Connection, user_id: int) -> dict[str, Any]
     }
 
 
-def _row_to_user(con: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+def _row_to_user(con: Any, row: dict[str, Any]) -> dict[str, Any]:
     stats = _compute_user_stats(con, int(row["id"]))
     return {
         "id": int(row["id"]),
@@ -180,7 +244,7 @@ def _row_to_user(con: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _row_to_coupon(row: sqlite3.Row, include_author: bool = False) -> dict[str, Any]:
+def _row_to_coupon(row: dict[str, Any], include_author: bool = False) -> dict[str, Any]:
     try:
         matches = json.loads(row["matches_json"])
     except Exception:
@@ -208,6 +272,14 @@ def _row_to_coupon(row: sqlite3.Row, include_author: bool = False) -> dict[str, 
     return out
 
 
+def _coupon_signature(title: str, matches: list[dict[str, Any]]) -> str:
+    legs = sorted(
+        f"{str(m.get('match_id', ''))}::{str(m.get('market', ''))}"
+        for m in (matches or [])
+    )
+    return f"{str(title or '').strip().lower()}|{'||'.join(legs)}"
+
+
 # ---------------------------------------------------------------------------
 # Auth & Profile
 # ---------------------------------------------------------------------------
@@ -224,30 +296,45 @@ def register_user(username: str, password: str, display_name: str = "") -> tuple
     created = _now_str()
 
     with _conn() as con:
-        existing = con.execute("SELECT id FROM users WHERE username = ?", (uname,)).fetchone()
+        existing = _fetchone(con, "SELECT id FROM users WHERE username = ?", (uname,))
         if existing:
             raise ValueError("Bu kullanıcı adı zaten alınmış.")
-        cur = con.execute(
-            """
-            INSERT INTO users (username, display_name, password_hash, password_salt, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (uname, disp, pw_hash, salt, created),
-        )
-        uid = int(cur.lastrowid)
-        con.execute("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, uid, _now_iso()))
-        row = con.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        if USE_POSTGRES:
+            row = _fetchone(
+                con,
+                """
+                INSERT INTO users (username, display_name, password_hash, password_salt, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                RETURNING *
+                """,
+                (uname, disp, pw_hash, salt, created),
+            )
+            uid = int(row["id"])
+        else:
+            cur = _exec(
+                con,
+                """
+                INSERT INTO users (username, display_name, password_hash, password_salt, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (uname, disp, pw_hash, salt, created),
+            )
+            uid = int(cur.lastrowid)
+            row = _fetchone(con, "SELECT * FROM users WHERE id = ?", (uid,))
+
+        _exec(con, "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, uid, _now_iso()))
         return token, _row_to_user(con, row)
 
 
 def login_user(username: str, password: str) -> tuple[str, dict[str, Any]]:
     uname = str(username or "").strip().lower().lstrip("@")
     with _conn() as con:
-        row = con.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+        row = _fetchone(con, "SELECT * FROM users WHERE username = ?", (uname,))
         if not row or not _verify_password(str(password or ""), row["password_hash"], row["password_salt"]):
             raise ValueError("Kullanıcı adı veya şifre hatalı.")
         token = secrets.token_urlsafe(32)
-        con.execute(
+        _exec(
+            con,
             "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
             (token, int(row["id"]), _now_iso()),
         )
@@ -258,27 +345,28 @@ def logout_token(token: str) -> None:
     if not token:
         return
     with _conn() as con:
-        con.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        _exec(con, "DELETE FROM sessions WHERE token = ?", (token,))
 
 
 def get_user_by_token(token: str | None) -> dict[str, Any] | None:
     if not token:
         return None
     with _conn() as con:
-        row = con.execute(
+        row = _fetchone(
+            con,
             """
             SELECT u.* FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ?
             """,
             (token,),
-        ).fetchone()
+        )
         return _row_to_user(con, row) if row else None
 
 
 def update_user_profile(user_id: int, updates: dict[str, Any]) -> dict[str, Any]:
     with _conn() as con:
-        row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        row = _fetchone(con, "SELECT * FROM users WHERE id = ?", (user_id,))
         if not row:
             raise ValueError("Kullanıcı bulunamadı.")
 
@@ -296,7 +384,8 @@ def update_user_profile(user_id: int, updates: dict[str, Any]) -> dict[str, Any]
             banner = row["banner_theme"]
         is_public = int(bool(updates.get("is_public", row["is_public"])))
 
-        con.execute(
+        _exec(
+            con,
             """
             UPDATE users
             SET display_name = ?, bio = ?, favorite_team = ?, avatar_emoji = ?,
@@ -305,18 +394,19 @@ def update_user_profile(user_id: int, updates: dict[str, Any]) -> dict[str, Any]
             """,
             (display_name, bio, favorite_team, emoji, color, banner, is_public, user_id),
         )
-        updated = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        updated = _fetchone(con, "SELECT * FROM users WHERE id = ?", (user_id,))
         return _row_to_user(con, updated)
 
 
 def get_public_profile(username: str) -> dict[str, Any] | None:
     uname = str(username or "").strip().lower().lstrip("@")
     with _conn() as con:
-        row = con.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+        row = _fetchone(con, "SELECT * FROM users WHERE username = ?", (uname,))
         if not row or not row["is_public"]:
             return None
         user = _row_to_user(con, row)
-        c_rows = con.execute(
+        c_rows = _fetchall(
+            con,
             """
             SELECT * FROM shared_coupons
             WHERE user_id = ? AND is_public = 1
@@ -324,23 +414,20 @@ def get_public_profile(username: str) -> dict[str, Any] | None:
             LIMIT 40
             """,
             (int(row["id"]),),
-        ).fetchall()
-        coupons = [_row_to_coupon(r) for r in c_rows]
-        return {"user": user, "coupons": coupons}
+        )
+        return {"user": user, "coupons": [_row_to_coupon(r) for r in c_rows]}
 
 
 def list_public_profiles(limit: int = 24) -> list[dict[str, Any]]:
     with _conn() as con:
-        rows = con.execute(
-            "SELECT * FROM users WHERE is_public = 1 ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        rows = _fetchall(con, "SELECT * FROM users WHERE is_public = 1 ORDER BY id DESC LIMIT ?", (limit,))
         return [_row_to_user(con, r) for r in rows]
 
 
 def get_community_coupons(limit: int = 30) -> list[dict[str, Any]]:
     with _conn() as con:
-        rows = con.execute(
+        rows = _fetchall(
+            con,
             """
             SELECT c.*, u.username, u.display_name, u.avatar_emoji, u.avatar_color, u.favorite_team
             FROM shared_coupons c
@@ -350,8 +437,55 @@ def get_community_coupons(limit: int = 30) -> list[dict[str, Any]]:
             LIMIT ?
             """,
             (limit,),
-        ).fetchall()
+        )
         return [_row_to_coupon(r, include_author=True) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Cross-Device User State Sync (safety margin + last analysis)
+# ---------------------------------------------------------------------------
+
+def get_user_state(user_id: int) -> dict[str, Any]:
+    with _conn() as con:
+        row = _fetchone(con, "SELECT safety_margin, last_analysis_json, updated_at FROM user_state WHERE user_id = ?", (user_id,))
+        if not row:
+            return {"safety_margin": 0, "last_analysis": None, "updated_at": None}
+        last_analysis = None
+        if row.get("last_analysis_json"):
+            try:
+                last_analysis = json.loads(row["last_analysis_json"])
+            except Exception:
+                last_analysis = None
+        return {
+            "safety_margin": int(row.get("safety_margin") or 0),
+            "last_analysis": last_analysis,
+            "updated_at": row.get("updated_at"),
+        }
+
+
+def save_user_state(user_id: int, safety_margin: int | None = None, last_analysis: dict[str, Any] | None = None) -> dict[str, Any]:
+    with _conn() as con:
+        existing = _fetchone(con, "SELECT safety_margin, last_analysis_json FROM user_state WHERE user_id = ?", (user_id,))
+        cur_margin = int(existing["safety_margin"]) if existing else 0
+        cur_analysis = existing["last_analysis_json"] if existing else None
+
+        new_margin = int(safety_margin) if safety_margin in (0, 5, 10) else cur_margin
+        new_analysis = json.dumps(last_analysis, ensure_ascii=False) if last_analysis is not None else cur_analysis
+        now_s = _now_str()
+
+        if existing:
+            _exec(
+                con,
+                "UPDATE user_state SET safety_margin = ?, last_analysis_json = ?, updated_at = ? WHERE user_id = ?",
+                (new_margin, new_analysis, now_s, user_id),
+            )
+        else:
+            _exec(
+                con,
+                "INSERT INTO user_state (user_id, safety_margin, last_analysis_json, updated_at) VALUES (?, ?, ?, ?)",
+                (user_id, new_margin, new_analysis, now_s),
+            )
+    return get_user_state(user_id)
 
 
 # ---------------------------------------------------------------------------
@@ -360,19 +494,12 @@ def get_community_coupons(limit: int = 30) -> list[dict[str, Any]]:
 
 def list_user_coupons(user_id: int) -> list[dict[str, Any]]:
     with _conn() as con:
-        rows = con.execute(
+        rows = _fetchall(
+            con,
             "SELECT * FROM shared_coupons WHERE user_id = ? ORDER BY created_at DESC",
             (user_id,),
-        ).fetchall()
+        )
         return [_row_to_coupon(r) for r in rows]
-
-
-def _coupon_signature(title: str, matches: list[dict[str, Any]]) -> str:
-    legs = sorted(
-        f"{str(m.get('match_id', ''))}::{str(m.get('market', ''))}"
-        for m in (matches or [])
-    )
-    return f"{str(title or '').strip().lower()}|{'||'.join(legs)}"
 
 
 def save_user_coupon(user_id: int, coupon: dict[str, Any], is_public: bool = True) -> tuple[dict[str, Any], bool]:
@@ -388,10 +515,7 @@ def save_user_coupon(user_id: int, coupon: dict[str, Any], is_public: bool = Tru
     target_sig = _coupon_signature(title, matches)
 
     with _conn() as con:
-        existing_rows = con.execute(
-            "SELECT * FROM shared_coupons WHERE user_id = ?",
-            (user_id,),
-        ).fetchall()
+        existing_rows = _fetchall(con, "SELECT * FROM shared_coupons WHERE user_id = ?", (user_id,))
         for ex in existing_rows:
             try:
                 ex_matches = json.loads(ex["matches_json"])
@@ -399,48 +523,25 @@ def save_user_coupon(user_id: int, coupon: dict[str, Any], is_public: bool = Tru
                 ex_matches = []
             if _coupon_signature(ex["title"], ex_matches) == target_sig:
                 if bool(ex["is_public"]) != bool(is_public):
-                    con.execute(
+                    _exec(
+                        con,
                         "UPDATE shared_coupons SET is_public = ? WHERE id = ?",
                         (int(bool(is_public)), ex["id"]),
                     )
-                    ex = con.execute("SELECT * FROM shared_coupons WHERE id = ?", (ex["id"],)).fetchone()
+                    ex = _fetchone(con, "SELECT * FROM shared_coupons WHERE id = ?", (ex["id"],))
                 return _row_to_coupon(ex), True
 
-        con.execute(
+        _exec(
+            con,
             """
-            INSERT OR REPLACE INTO shared_coupons
+            INSERT INTO shared_coupons
             (id, user_id, title, level, total_odd, win_probability, is_public, is_demo, matches_json, saved_at, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (cid, user_id, title, level, total_odd, win_prob, int(bool(is_public)), is_demo, json.dumps(matches, ensure_ascii=False), saved_at, created_at),
         )
-        row = con.execute("SELECT * FROM shared_coupons WHERE id = ? AND user_id = ?", (cid, user_id)).fetchone()
+        row = _fetchone(con, "SELECT * FROM shared_coupons WHERE id = ? AND user_id = ?", (cid, user_id))
         return _row_to_coupon(row), False
-
-
-def deduplicate_coupons_and_orphans() -> dict[str, int]:
-    removed_orphans = 0
-    removed_dupes = 0
-    with _conn() as con:
-        cur_o = con.execute("DELETE FROM shared_coupons WHERE user_id NOT IN (SELECT id FROM users)")
-        removed_orphans = int(cur_o.rowcount or 0)
-        con.execute("DELETE FROM user_eliminated WHERE user_id NOT IN (SELECT id FROM users)")
-        con.execute("DELETE FROM sessions WHERE user_id NOT IN (SELECT id FROM users)")
-
-        rows = con.execute("SELECT id, user_id, title, matches_json FROM shared_coupons ORDER BY created_at ASC").fetchall()
-        seen: set[tuple[int, str]] = set()
-        for r in rows:
-            try:
-                ms = json.loads(r["matches_json"])
-            except Exception:
-                ms = []
-            sig = (int(r["user_id"]), _coupon_signature(r["title"], ms))
-            if sig in seen:
-                con.execute("DELETE FROM shared_coupons WHERE id = ?", (r["id"],))
-                removed_dupes += 1
-            else:
-                seen.add(sig)
-    return {"removed_orphans": removed_orphans, "removed_dupes": removed_dupes}
 
 
 def update_user_coupon(
@@ -450,34 +551,37 @@ def update_user_coupon(
     matches: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     with _conn() as con:
-        row = con.execute(
+        row = _fetchone(
+            con,
             "SELECT * FROM shared_coupons WHERE id = ? AND user_id = ?",
             (coupon_id, user_id),
-        ).fetchone()
+        )
         if not row:
             return None
         new_pub = int(bool(is_public)) if is_public is not None else int(row["is_public"])
         new_matches = json.dumps(matches, ensure_ascii=False) if matches is not None else row["matches_json"]
-        con.execute(
+        _exec(
+            con,
             "UPDATE shared_coupons SET is_public = ?, matches_json = ? WHERE id = ? AND user_id = ?",
             (new_pub, new_matches, coupon_id, user_id),
         )
-        updated = con.execute("SELECT * FROM shared_coupons WHERE id = ? AND user_id = ?", (coupon_id, user_id)).fetchone()
+        updated = _fetchone(con, "SELECT * FROM shared_coupons WHERE id = ? AND user_id = ?", (coupon_id, user_id))
         return _row_to_coupon(updated)
 
 
 def delete_user_coupon(user_id: int, coupon_id: str) -> bool:
     with _conn() as con:
-        cur = con.execute("DELETE FROM shared_coupons WHERE id = ? AND user_id = ?", (coupon_id, user_id))
+        cur = _exec(con, "DELETE FROM shared_coupons WHERE id = ? AND user_id = ?", (coupon_id, user_id))
         return cur.rowcount > 0
 
 
 def list_user_eliminated(user_id: int) -> list[dict[str, Any]]:
     with _conn() as con:
-        rows = con.execute(
+        rows = _fetchall(
+            con,
             "SELECT * FROM user_eliminated WHERE user_id = ? ORDER BY id DESC LIMIT 100",
             (user_id,),
-        ).fetchall()
+        )
         return [
             {
                 "match_id": r["match_id"],
@@ -501,35 +605,62 @@ def upsert_user_eliminated(user_id: int, items: list[dict[str, Any]]) -> None:
         return
     with _conn() as con:
         for it in items:
-            con.execute(
-                """
-                INSERT OR IGNORE INTO user_eliminated
-                (user_id, match_id, league_code, iso_date, home_team, away_team, market, odd, alt_sinir, is_demo, status, score_text, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    user_id,
-                    str(it.get("match_id", "")),
-                    str(it.get("league_code", "")),
-                    str(it.get("iso_date", "")),
-                    str(it.get("home_team", "")),
-                    str(it.get("away_team", "")),
-                    str(it.get("market", "")),
-                    float(it.get("odd") or 1.0),
-                    float(it.get("alt_sinir") or 1.0),
-                    int(bool(it.get("is_demo", False))),
-                    str(it.get("status", "Beklemede")),
-                    str(it.get("score_text", "")),
-                    _now_iso(),
-                ),
-            )
+            if USE_POSTGRES:
+                _exec(
+                    con,
+                    """
+                    INSERT INTO user_eliminated
+                    (user_id, match_id, league_code, iso_date, home_team, away_team, market, odd, alt_sinir, is_demo, status, score_text, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (user_id, match_id, market) DO NOTHING
+                    """,
+                    (
+                        user_id,
+                        str(it.get("match_id", "")),
+                        str(it.get("league_code", "")),
+                        str(it.get("iso_date", "")),
+                        str(it.get("home_team", "")),
+                        str(it.get("away_team", "")),
+                        str(it.get("market", "")),
+                        float(it.get("odd") or 1.0),
+                        float(it.get("alt_sinir") or 1.0),
+                        int(bool(it.get("is_demo", False))),
+                        str(it.get("status", "Beklemede")),
+                        str(it.get("score_text", "")),
+                        _now_iso(),
+                    ),
+                )
+            else:
+                _exec(
+                    con,
+                    """
+                    INSERT OR IGNORE INTO user_eliminated
+                    (user_id, match_id, league_code, iso_date, home_team, away_team, market, odd, alt_sinir, is_demo, status, score_text, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        str(it.get("match_id", "")),
+                        str(it.get("league_code", "")),
+                        str(it.get("iso_date", "")),
+                        str(it.get("home_team", "")),
+                        str(it.get("away_team", "")),
+                        str(it.get("market", "")),
+                        float(it.get("odd") or 1.0),
+                        float(it.get("alt_sinir") or 1.0),
+                        int(bool(it.get("is_demo", False))),
+                        str(it.get("status", "Beklemede")),
+                        str(it.get("score_text", "")),
+                        _now_iso(),
+                    ),
+                )
 
 
 def sync_statuses_for_user(user_id: int, results_map: dict[tuple[str, str], dict[str, Any]]) -> None:
     if not results_map:
         return
     with _conn() as con:
-        c_rows = con.execute("SELECT id, matches_json FROM shared_coupons WHERE user_id = ?", (user_id,)).fetchall()
+        c_rows = _fetchall(con, "SELECT id, matches_json FROM shared_coupons WHERE user_id = ?", (user_id,))
         for r in c_rows:
             try:
                 matches = json.loads(r["matches_json"])
@@ -543,12 +674,14 @@ def sync_statuses_for_user(user_id: int, results_map: dict[tuple[str, str], dict
                     m["score_text"] = hit["score_text"]
                     changed = True
             if changed:
-                con.execute(
+                _exec(
+                    con,
                     "UPDATE shared_coupons SET matches_json = ? WHERE id = ?",
                     (json.dumps(matches, ensure_ascii=False), r["id"]),
                 )
         for (mid, mkt), hit in results_map.items():
-            con.execute(
+            _exec(
+                con,
                 """
                 UPDATE user_eliminated
                 SET status = ?, score_text = ?

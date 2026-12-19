@@ -1,4 +1,4 @@
-import { deriveCouponOverallStatus } from "./math_engine.js?v=4";
+import { deriveCouponOverallStatus } from "./math_engine.js?v=6";
 
 export function esc(str) {
   return String(str ?? "")
@@ -96,7 +96,7 @@ function renderPlayDistHtml(pd) {
   `;
 }
 
-export function renderComparisonTable(matches, safetyMargin, expandedIds, container, callbacks) {
+export function renderComparisonTable(matches, safetyMargin, expandedIds, customSelectedIds, container, callbacks) {
   if (!matches || !matches.length) {
     container.innerHTML = `<div class="empty-state">Güncel maçları, açılış oranlarını ve oynanma dağılımını çekmek için <strong>"Başla"</strong> butonuna dokunun.</div>`;
     return;
@@ -106,6 +106,7 @@ export function renderComparisonTable(matches, safetyMargin, expandedIds, contai
     .map((m) => {
       const isVal = m.decision === "Değerli";
       const isOpen = expandedIds.has(m.id);
+      const isCustomSel = customSelectedIds && customSelectedIds.has(m.id);
       const edgeTxt = m.edge_pct > 0 ? `+${m.edge_pct}%` : `${m.edge_pct}%`;
 
       let sourceBadge = `<span class="src-tag not-iddaa">${esc(m.odd_source || "İddaa değil")}</span>`;
@@ -153,6 +154,23 @@ export function renderComparisonTable(matches, safetyMargin, expandedIds, contai
         )
         .join("");
 
+      const l5 = m.last5_stats || {};
+      const renderL5Team = (label, st) => {
+        if (!st) return `<div class="muted">${label}: <strong>Bulamadım</strong></div>`;
+        return `<div><strong>${label}</strong>: Ort ${st.gf_avg} AG / ${st.ga_avg} YG • 2.5 Üst %${st.over25_pct} • KG %${st.btts_pct}<div class="muted">${(st.matches || []).map(esc).join(" | ")}</div></div>`;
+      };
+      const l5Html = l5.home || l5.away
+        ? `<div class="l5-box">${renderL5Team("Ev", l5.home)}${renderL5Team("Dep", l5.away)}</div>`
+        : `<div class="muted">Son 5 maç gol istatistiği: <strong>Bulamadım</strong></div>`;
+
+      const h2h = m.h2h;
+      const h2hHtml = h2h && Array.isArray(h2h.matches) && h2h.matches.length
+        ? `<div class="h2h-box">
+             <div><strong>${esc(h2h.summary)}</strong> • Ort ${h2h.avg_goals} gol • 2.5 Üst %${h2h.over25_pct} • KG %${h2h.btts_pct}</div>
+             ${h2h.matches.map((hm) => `<div class="h2h-row"><span>${esc(hm.date)} • ${esc(hm.home)} - ${esc(hm.away)}</span><strong>${esc(hm.score)}</strong></div>`).join("")}
+           </div>`
+        : `<div class="muted">Kafa kafaya (H2H) geçmiş maç: <strong>Bulamadım</strong></div>`;
+
       return `
         <article class="cmp-card ${isVal ? "is-val" : "is-elim"}" data-card-id="${esc(m.id)}">
           <div class="cmp-main">
@@ -168,6 +186,7 @@ export function renderComparisonTable(matches, safetyMargin, expandedIds, contai
                 <span class="pick-chip">${esc(m.selection)}</span>
                 ${renderOddsMoveHtml(mov)}
                 <span class="muted">EV: <strong class="${m.edge_pct >= 0 ? "pos" : "neg"}">${edgeTxt}</strong></span>
+                <button type="button" class="custom-pick-btn ${isCustomSel ? "selected" : ""}" data-custom-pick="${esc(m.id)}">${isCustomSel ? "✓ Seçili" : "+ Kupona Seç"}</button>
                 <button type="button" class="detail-toggle-btn" data-toggle-detail="${esc(m.id)}">${isOpen ? "Gizle ▲" : "Detay ▼"}</button>
               </div>
               ${renderPlayDistHtml(m.play_distribution)}
@@ -222,6 +241,16 @@ export function renderComparisonTable(matches, safetyMargin, expandedIds, contai
             </div>
 
             <div class="detail-block">
+              <div class="detail-label">Son 5 Maç Gol, 2.5 Üst &amp; KG İstatistiği</div>
+              ${l5Html}
+            </div>
+
+            <div class="detail-block">
+              <div class="detail-label">Kafa Kafaya Geçmiş Maçlar (H2H)</div>
+              ${h2hHtml}
+            </div>
+
+            <div class="detail-block">
               <div class="detail-label">2. Öncelikli Kaynak Araştırması</div>
               <div class="sec-pills-wrap">${secListHtml}</div>
             </div>
@@ -250,8 +279,15 @@ export function renderComparisonTable(matches, safetyMargin, expandedIds, contai
 
   container.querySelectorAll("[data-toggle-detail]").forEach((el) => {
     el.addEventListener("click", (e) => {
-      if (e.target.closest(".manual-odd-input")) return;
+      if (e.target.closest(".manual-odd-input") || e.target.closest(".custom-pick-btn")) return;
       callbacks.onToggleDetail(el.dataset.toggleDetail);
+    });
+  });
+
+  container.querySelectorAll("[data-custom-pick]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      callbacks.onToggleCustomPick(btn.dataset.customPick);
     });
   });
 

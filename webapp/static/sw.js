@@ -1,13 +1,14 @@
-const CACHE_NAME = "deger-analiz-v5";
+const CACHE_NAME = "deger-analiz-v6";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
-  "/icon.svg",
-  "/static/styles.css?v=5",
-  "/static/js/math_engine.js?v=5",
-  "/static/js/storage.js?v=5",
-  "/static/js/ui.js?v=5",
-  "/static/js/main.js?v=5",
+  "/icon-180.png",
+  "/icon-512.png",
+  "/static/styles.css?v=6",
+  "/static/js/math_engine.js?v=6",
+  "/static/js/storage.js?v=6",
+  "/static/js/ui.js?v=6",
+  "/static/js/main.js?v=6",
 ];
 
 self.addEventListener("install", (event) => {

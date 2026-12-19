@@ -8,10 +8,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Değer Analiz" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
+  <link rel="icon" type="image/png" sizes="180x180" href="/icon-180.png" />
   <title>Değer Odaklı Maç Analiz ve Topluluk Platformu</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <header class="topbar">
@@ -105,6 +105,20 @@
 
       <div id="comparisonTable" class="cmp-list">
         <div class="empty-state">Güncel maçları analiz etmek için <strong>Başla</strong> butonuna dokunun.</div>
+      </div>
+
+      <div id="customCouponBar" class="card custom-coupon-bar hidden">
+        <div class="ccb-top">
+          <div>
+            <strong>Özel Kuponum (<span id="ccbCount">0</span> maç)</strong>
+            <div class="muted">Toplam Oran: <strong id="ccbOdd" class="accent">1.00</strong> • Tutma İhtimali: <strong id="ccbProb" class="pos">%0.0</strong></div>
+          </div>
+          <div class="ccb-actions">
+            <button type="button" id="ccbClearBtn" class="btn-secondary btn-sm">Temizle</button>
+            <button type="button" id="ccbSaveBtn" class="btn-primary btn-sm">Özel Kuponu Kaydet</button>
+          </div>
+        </div>
+        <input id="ccbTitleInput" type="text" placeholder="Özel kupon adı (ör. Hafta Sonu Analizim)" maxlength="50" />
       </div>
 
       <div class="section-head">
@@ -274,7 +288,10 @@
 
       <!-- Tercihler & Yedekleme (API anahtarı alanı YOK) -->
       <div class="card settings-card prefs-card">
-        <h3>Analiz Tercihleri &amp; Yedekleme</h3>
+        <div class="db-status-row">
+          <h3>Analiz Tercihleri &amp; Yedekleme</h3>
+          <span id="dbStatusBadge" class="db-badge">Veritabanı kontrol ediliyor...</span>
+        </div>
         <div class="field-group">
           <label>Güvenlik Payı (Alt Sınırın En Az Bu Kadar Üstü)</label>
           <div class="seg-group wide">
@@ -332,6 +349,6 @@
     </button>
   </nav>
 
-  <script type="module" src="/static/js/main.js?v=5"></script>
+  <script type="module" src="/static/js/main.js?v=6"></script>
 </body>
 </html>

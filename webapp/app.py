@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -18,8 +19,10 @@ from .services.analysis_engine import (
 from .services.db_service import (
     delete_user_coupon,
     get_community_coupons,
+    get_db_backend_info,
     get_public_profile,
     get_user_by_token,
+    get_user_state,
     init_db,
     list_public_profiles,
     list_user_coupons,
@@ -28,6 +31,7 @@ from .services.db_service import (
     logout_token,
     register_user,
     save_user_coupon,
+    save_user_state,
     sync_statuses_for_user,
     update_user_coupon,
     update_user_profile,
@@ -44,7 +48,8 @@ TR_TZ = timezone(timedelta(hours=3))
 
 init_db()
 
-app = FastAPI(title="Değer Odaklı Maç Analiz ve Topluluk Platformu", version="4.0.0")
+app = FastAPI(title="Değer Odaklı Maç Analiz ve Topluluk Platformu", version="6.0.0")
+app.add_middleware(GZipMiddleware, minimum_size=800)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -104,6 +109,11 @@ class EliminatedUpsertRequest(BaseModel):
     items: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class UserStateRequest(BaseModel):
+    safety_margin: Literal[0, 5, 10] | None = None
+    last_analysis: dict[str, Any] | None = None
+
+
 def _extract_token(authorization: str | None) -> str | None:
     if not authorization:
         return None
@@ -143,6 +153,21 @@ def serve_sw():
 @app.get("/icon.svg")
 def serve_icon():
     return FileResponse(STATIC_DIR / "icon.svg", media_type="image/svg+xml")
+
+
+@app.get("/icon-180.png")
+def serve_icon_180():
+    return FileResponse(STATIC_DIR / "icon-180.png", media_type="image/png")
+
+
+@app.get("/icon-512.png")
+def serve_icon_512():
+    return FileResponse(STATIC_DIR / "icon-512.png", media_type="image/png")
+
+
+@app.get("/api/health")
+def api_health():
+    return {"status": "ok", "version": "6.0.0", "db": get_db_backend_info()}
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +282,18 @@ def api_upsert_my_eliminated(req: EliminatedUpsertRequest, authorization: str | 
     user = _require_user(authorization)
     upsert_user_eliminated(user["id"], req.items)
     return {"items": list_user_eliminated(user["id"])}
+
+
+@app.get("/api/my/state")
+def api_get_my_state(authorization: str | None = Header(default=None)):
+    user = _require_user(authorization)
+    return get_user_state(user["id"])
+
+
+@app.put("/api/my/state")
+def api_put_my_state(req: UserStateRequest, authorization: str | None = Header(default=None)):
+    user = _require_user(authorization)
+    return save_user_state(user["id"], safety_margin=req.safety_margin, last_analysis=req.last_analysis)
 
 
 # ---------------------------------------------------------------------------
